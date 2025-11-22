@@ -2,1487 +2,1930 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
-  Box,
-  Button,
-  Card,
-  CardContent,
-  MenuItem,
-  Select,
-  Tabs,
-  Tab,
-  TextField,
-  Typography,
+    Box,
+    Button,
+    Card,
+    CardContent,
+    MenuItem,
+    Select,
+    Tabs,
+    Tab,
+    TextField,
+    Typography,
 } from '@mui/material';
 import RoomLayoutEditor, {
-  type RoomElement as EditorRoomElement,
+    type RoomElement as EditorRoomElement,
 } from '@/components/RoomLayoutEditor';
 import RoomWiringPreview from '@/components/RoomWiringPreview';
 import { supabase } from '@/lib/supabaseClient';
 import {
-  generateDesign,
-  type RoomRecord,
-  type DesignResult,
+    generateDesign,
+    type RoomRecord,
+    type DesignResult,
 } from '@/lib/design-engine';
 import {
-  evaluateCompliance,
-  type RoomInput,
-  type RoomElement as CE_RoomElement,
-  type DesignResult as CE_DesignResult,
+    evaluateCompliance,
+    type RoomInput,
+    type RoomElement as CE_RoomElement,
+    type DesignResult as CE_DesignResult,
 } from '@/lib/complianceEngine';
 
-// ---------- Types ----------
+// ---------------- Types ----------------
+
 type Project = {
-  id: string;
-  name: string;
-  type: string;
-  city: string;
-  country: string;
-  standard: string;
-  created_at: string;
+    id: string;
+    name: string;
+    type: string;
+    city: string;
+    country: string;
+    standard: string;
+    created_at: string;
 };
 
 type Room = {
-  id: string;
-  name: string;
-  usage: 'living' | 'sleeping' | 'office' | 'wet' | 'other';
-  lighting_pref: 'standard' | 'bright' | 'cozy';
-  length_m: number;
-  width_m: number;
+    id: string;
+    name: string;
+    usage: 'living' | 'sleeping' | 'office' | 'wet' | 'other';
+    lighting_pref: 'standard' | 'bright' | 'cozy';
+    length_m: number;
+    width_m: number;
 };
 
 type RoomFormState = {
-  name: string;
-  usage: Room['usage'];
-  lighting_pref: Room['lighting_pref'];
-  length_m: string;
-  width_m: string;
+    name: string;
+    usage: Room['usage'];
+    lighting_pref: Room['lighting_pref'];
+    length_m: string;
+    width_m: string;
 };
 
 type BomRow = {
-  category: string;
-  item: string;
-  qty: number;
-  unit: string;
-  notes?: string;
+    category: string;
+    item: string;
+    qty: number;
+    unit: string;
+    notes?: string;
+};
+
+type PricedBomRow = BomRow & {
+    unitPrice?: number;
+    lineTotal?: number;
 };
 
 type AiMessage = {
-  role: 'user' | 'assistant';
-  text: string;
+    role: 'user' | 'assistant';
+    text: string;
 };
 
-// ---------- Helpers ----------
+// ---------------- Helpers ----------------
+
+const PRICE_LIST: Record<string, number> = {
+    'LED light points': 250,
+    'Ceiling fan points': 1800,
+    'General 5/6A socket points': 350,
+    'AC points': 2200,
+    'Geyser points': 1800,
+    'Heavy appliance points': 1500,
+    'Switch points': 200,
+    'Distribution board (DB)': 4500,
+    'Copper cable 1.5 sqmm': 45,
+    'Copper cable 2.5 sqmm': 65,
+    'Copper cable 4 sqmm': 95,
+    'Copper cable 6 sqmm or larger': 130,
+};
+
 const wireSizeForBreaker = (A: number | undefined | null): string => {
-  if (!A || A <= 0) return '-';
-  if (A <= 10) return '1.5 sqmm';
-  if (A <= 20) return '2.5 sqmm';
-  if (A <= 32) return '4 sqmm';
-  return '6 sqmm or larger';
+    if (!A || A <= 0) return '-';
+    if (A <= 10) return '1.5 sqmm';
+    if (A <= 20) return '2.5 sqmm';
+    if (A <= 32) return '4 sqmm';
+    return '6 sqmm or larger';
 };
 
 const circuitTypeLabel = (id: string, name?: string): string => {
-  const n = (name || id || '').toUpperCase();
-  if (n.startsWith('L')) return 'Lighting';
-  if (n.startsWith('K')) return 'Kitchen Power';
-  if (n.startsWith('W')) return 'Wet / Heavy Loads';
-  if (n.startsWith('AC')) return 'AC / HVAC';
-  if (n.startsWith('P')) return 'General Power';
-  return 'Circuit';
+    const n = (name || id || '').toUpperCase();
+    if (n.startsWith('L')) return 'Lighting';
+    if (n.startsWith('K')) return 'Kitchen Power';
+    if (n.startsWith('W')) return 'Wet / Heavy Loads';
+    if (n.startsWith('AC')) return 'AC / HVAC';
+    if (n.startsWith('P')) return 'General Power';
+    return 'Circuit';
 };
 
-// =========================================================
+// ======================================================
 
 export default function ProjectDesignPage() {
-  const params = useParams();
+    const params = useParams();
+    const router = useRouter();
 
-  const projectId = useMemo(() => {
-    if (!params) return undefined;
-    // typical case: folder is [projectId]
-    // @ts-ignore
-    if (params.projectId) return params.projectId as string;
-    const values = Object.values(params);
-    return values.length > 0 ? (values[0] as string) : undefined;
-  }, [params]);
+    const projectId = useMemo(() => {
+        if (!params) return undefined;
+        // @ts-ignore
+        if (params.projectId) return params.projectId as string;
+        const values = Object.values(params);
+        return values.length > 0 ? (values[0] as string) : undefined;
+    }, [params]);
 
-  const [project, setProject] = useState<Project | null>(null);
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [savingRoom, setSavingRoom] = useState(false);
-  const [designResult, setDesignResult] = useState<DesignResult | null>(null);
-  const [designLoading, setDesignLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+    const [project, setProject] = useState<Project | null>(null);
+    const [rooms, setRooms] = useState<Room[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [savingRoom, setSavingRoom] = useState(false);
+    const [designResult, setDesignResult] = useState<DesignResult | null>(null);
+    const [designLoading, setDesignLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
-  // roomId -> elements from layout editor / DB
-  const [layoutsState, setLayoutsState] = useState<
-    Record<string, CE_RoomElement[]>
-  >({});
+    const [layoutsState, setLayoutsState] = useState<
+        Record<string, CE_RoomElement[]>
+    >({});
 
-  // Tabs: 0=Design, 1=Circuits, 2=BOM, 3=Compliance, 4=Layout
-  const [tabIndex, setTabIndex] = useState(0);
+    // Tabs:
+    // 0 = Design Summary
+    // 1 = Circuits
+    // 2 = BOM
+    // 3 = Compliance
+    // 4 = Layout
+    // 5 = Pricing / Cost
+    // 6 = AI Suggestions (new)
+    const [tabIndex, setTabIndex] = useState(0);
 
-  const [roomForm, setRoomForm] = useState<RoomFormState>({
-    name: '',
-    usage: 'living',
-    lighting_pref: 'standard',
-    length_m: '',
-    width_m: '',
-  });
-
-  // ---- AI Copilot state ----
-  const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
-  const [aiInput, setAiInput] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-
-  // ---- Client summary state ----
-  const [clientSummaryOpen, setClientSummaryOpen] = useState(false);
-  const [clientSummaryText, setClientSummaryText] = useState('');
-  const [clientSummaryLoading, setClientSummaryLoading] = useState(false);
-  const [clientSummaryError, setClientSummaryError] = useState<string | null>(
-    null
-  );
-
-  // ---- Rule explainer state ----
-  const [ruleExplainLoading, setRuleExplainLoading] = useState(false);
-  const [ruleExplainText, setRuleExplainText] = useState('');
-  const [ruleExplainError, setRuleExplainError] = useState<string | null>(null);
-  const [ruleExplainForId, setRuleExplainForId] = useState<string | null>(null);
-
-  // ---------- Load project + rooms ----------
-  const loadData = async () => {
-    if (!projectId) {
-      setError('Project ID not found in URL.');
-      return;
-    }
-    try {
-      setLoading(true);
-      setError(null);
-
-      // project
-      const { data: projectData, error: projectError } = await supabase
-        .from('projects')
-        .select('*')
-        .eq('id', projectId)
-        .single();
-
-      if (projectError) {
-        console.error('Supabase project fetch error:', projectError);
-        setError(projectError.message || 'Failed to load project');
-        setProject(null);
-      } else {
-        setProject(projectData as Project);
-      }
-
-      // rooms
-      const { data: roomsData, error: roomsError } = await supabase
-        .from('rooms')
-        .select('*')
-        .eq('project_id', projectId)
-        .order('created_at', { ascending: true });
-
-      if (roomsError) {
-        console.error('Supabase rooms fetch error:', roomsError);
-        setError(
-          (prev) => prev || roomsError.message || 'Failed to load rooms'
-        );
-      } else {
-        setRooms((roomsData || []) as Room[]);
-      }
-    } catch (err: any) {
-      console.error('Unexpected error loading project:', err);
-      setError(err.message || 'Unexpected error loading project');
-      setProject(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!projectId) return;
-    void loadData();
-  }, [projectId]);
-
-  // ---------- Add room ----------
-  const handleRoomSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!projectId) {
-      setError('Cannot add room: project ID not found.');
-      return;
-    }
-    if (!roomForm.name.trim()) {
-      setError('Room name is required');
-      return;
-    }
-    if (!roomForm.length_m || !roomForm.width_m) {
-      setError('Room dimensions are required');
-      return;
-    }
-
-    try {
-      setSavingRoom(true);
-      const { data, error } = await supabase
-        .from('rooms')
-        .insert({
-          project_id: projectId,
-          name: roomForm.name,
-          usage: roomForm.usage,
-          lighting_pref: roomForm.lighting_pref,
-          length_m: Number(roomForm.length_m),
-          width_m: Number(roomForm.width_m),
-        })
-        .select('*')
-        .single();
-
-      if (error) {
-        console.error('Supabase insert room error:', error);
-        throw new Error(error.message || 'Failed to add room');
-      }
-
-      setRooms((prev) => [...prev, data as Room]);
-      setRoomForm({
+    const [roomForm, setRoomForm] = useState<RoomFormState>({
         name: '',
         usage: 'living',
         lighting_pref: 'standard',
         length_m: '',
         width_m: '',
-      });
+    });
 
-      // new layout/design, so reset
-      setDesignResult(null);
-      setAiMessages([]);
-    } catch (err: any) {
-      console.error(err);
-      setError(err.message || 'Failed to add room');
-    } finally {
-      setSavingRoom(false);
-    }
-  };
+    // Design Copilot AI
+    const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
+    const [aiInput, setAiInput] = useState('');
+    const [aiLoading, setAiLoading] = useState(false);
+    const [aiError, setAiError] = useState<string | null>(null);
 
-  // ---------- Generate design ----------
-  const handleGenerateDesign = () => {
-    setError(null);
-
-    if (!projectId) {
-      setError('Cannot generate design: project ID not found.');
-      return;
-    }
-    if (rooms.length === 0) {
-      setError('Add at least one room before generating design.');
-      return;
-    }
-
-    try {
-      setDesignLoading(true);
-
-      const roomRecords: RoomRecord[] = rooms.map((r) => ({
-        id: r.id,
-        name: r.name,
-        usage: r.usage,
-        lighting_pref: r.lighting_pref,
-        length_m: Number(r.length_m),
-        width_m: Number(r.width_m),
-      }));
-
-      const result = generateDesign(roomRecords, layoutsState as any);
-      setDesignResult(result);
-      setAiMessages([]);
-      setAiInput('');
-      setAiError(null);
-      setRuleExplainText('');
-      setRuleExplainError(null);
-      setRuleExplainForId(null);
-      setTabIndex(0);
-    } catch (err: any) {
-      console.error(err);
-      setError(err.message || 'Failed to generate design');
-    } finally {
-      setDesignLoading(false);
-    }
-  };
-
-  // ---------- Compliance ----------
-  const complianceReport = useMemo(() => {
-    const roomInputs: RoomInput[] = rooms.map((r) => ({
-      id: r.id,
-      name: r.name,
-      usage:
-        r.usage === 'sleeping'
-          ? 'bedroom'
-          : r.usage === 'wet'
-          ? 'bathroom'
-          : r.usage === 'living'
-          ? 'living'
-          : r.usage,
-      length_m: Number(r.length_m || 3),
-      width_m: Number(r.width_m || 3),
-    }));
-
-    return evaluateCompliance(
-      roomInputs,
-      layoutsState,
-      (designResult as unknown as CE_DesignResult) || undefined,
-      { location: 'Mumbai, India' }
+    // Client summary
+    const [clientSummaryOpen, setClientSummaryOpen] = useState(false);
+    const [clientSummaryText, setClientSummaryText] = useState('');
+    const [clientSummaryLoading, setClientSummaryLoading] = useState(false);
+    const [clientSummaryError, setClientSummaryError] = useState<string | null>(
+        null
     );
-  }, [rooms, layoutsState, designResult]);
 
-  // ---------- BOM ----------
-  const bom: BomRow[] = useMemo(() => {
-    const rows: BomRow[] = [];
-    if (rooms.length === 0) return rows;
+    // Rule explainer
+    const [ruleExplainLoading, setRuleExplainLoading] = useState(false);
+    const [ruleExplainText, setRuleExplainText] = useState('');
+    const [ruleExplainError, setRuleExplainError] = useState<string | null>(null);
+    const [ruleExplainForId, setRuleExplainForId] = useState<string | null>(null);
 
-    let lights = 0;
-    let fans = 0;
-    let socketsGeneral = 0;
-    let socketsAC = 0;
-    let socketsGeyser = 0;
-    let socketsAppliance = 0;
-    let switches = 0;
-    let mcbSymbols = 0;
-    let dbSymbols = 0;
+    // AI optimisation
+    const [optLoading, setOptLoading] = useState(false);
+    const [optText, setOptText] = useState('');
+    const [optError, setOptError] = useState<string | null>(null);
 
-    for (const room of rooms) {
-      const layout: EditorRoomElement[] =
-        (layoutsState[room.id] as EditorRoomElement[]) || [];
-      for (const el of layout) {
-        const device = (el.meta?.device || '') as string;
+    // AI layout review (new tab)
+    const [layoutAiLoading, setLayoutAiLoading] = useState(false);
+    const [layoutAiText, setLayoutAiText] = useState('');
+    const [layoutAiError, setLayoutAiError] = useState<string | null>(null);
 
-        if (el.type === 'light') {
-          if (device === 'fan') fans += 1;
-          else lights += 1;
-        } else if (el.type === 'socket') {
-          if (device === 'ac') socketsAC += 1;
-          else if (device === 'geyser') socketsGeyser += 1;
-          else if (device === 'appliance') socketsAppliance += 1;
-          else socketsGeneral += 1;
-        } else if (el.type === 'switch') {
-          if (device === 'mcb') mcbSymbols += 1;
-          else if (device === 'db') dbSymbols += 1;
-          else switches += 1;
+    // ------------- Load project + rooms -------------
+
+    const loadData = async () => {
+        if (!projectId) {
+            setError('Project ID not found in URL.');
+            return;
         }
-      }
-    }
 
-    // fallback from designResult if no elements on grid
-    if (designResult) {
-      const layoutHasLights = lights + fans > 0;
-      const layoutHasSockets =
-        socketsGeneral + socketsAC + socketsGeyser + socketsAppliance > 0;
+        try {
+            setLoading(true);
+            setError(null);
 
-      if (!layoutHasLights) {
-        lights = designResult.rooms.reduce(
-          (sum, r) => sum + (r.fixtures || 0),
-          0
-        );
-      }
-      if (!layoutHasSockets) {
-        socketsGeneral = designResult.rooms.reduce(
-          (sum, r) => sum + (r.sockets || 0),
-          0
-        );
-      }
-    }
+            const { data: projectData, error: projectError } = await supabase
+                .from('projects')
+                .select('*')
+                .eq('id', projectId)
+                .single();
 
-    const addRow = (
-      category: string,
-      item: string,
-      qty: number,
-      unit: string,
-      notes?: string
-    ) => {
-      if (!qty || qty <= 0) return;
-      rows.push({ category, item, qty, unit, notes });
+            if (projectError) {
+                console.error('Supabase project fetch error:', projectError);
+                setError(projectError.message || 'Failed to load project');
+                setProject(null);
+            } else {
+                setProject(projectData as Project);
+            }
+
+            const { data: roomsData, error: roomsError } = await supabase
+                .from('rooms')
+                .select('*')
+                .eq('project_id', projectId)
+                .order('created_at', { ascending: true });
+
+            if (roomsError) {
+                console.error('Supabase rooms fetch error:', roomsError);
+                setError(
+                    (prev) => prev || roomsError.message || 'Failed to load rooms'
+                );
+            } else {
+                setRooms((roomsData || []) as Room[]);
+            }
+        } catch (err: any) {
+            console.error('Unexpected error loading project:', err);
+            setError(err.message || 'Unexpected error loading project');
+            setProject(null);
+        } finally {
+            setLoading(false);
+        }
     };
 
-    // Fixtures & fittings
-    addRow('Fixtures & Fittings', 'LED light points', lights, 'nos');
-    addRow('Fixtures & Fittings', 'Ceiling fan points', fans, 'nos');
-    addRow(
-      'Fixtures & Fittings',
-      'General 5/6A socket points',
-      socketsGeneral,
-      'nos'
-    );
-    addRow('Fixtures & Fittings', 'AC points', socketsAC, 'nos');
-    addRow('Fixtures & Fittings', 'Geyser points', socketsGeyser, 'nos');
-    addRow(
-      'Fixtures & Fittings',
-      'Heavy appliance points',
-      socketsAppliance,
-      'nos'
-    );
-    addRow('Fixtures & Fittings', 'Switch points', switches, 'nos');
+    useEffect(() => {
+        if (!projectId) return;
+        void loadData();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId]);
 
-    // DB
-    const dbQty =
-      dbSymbols ||
-      (designResult && designResult.circuits.length > 0 ? 1 : 0);
-    addRow('Protection Devices', 'Distribution board (DB)', dbQty, 'nos');
+    // ------------- Add Room -------------
 
-    // Cables (rough estimate: 20m per circuit by size)
-    if (designResult && designResult.circuits.length > 0) {
-      const wireTotals: Record<string, number> = {};
-      for (const c of designResult.circuits) {
-        const size = wireSizeForBreaker(c.breaker_A);
-        if (size === '-') continue;
-        const lengthPerCircuit = 20;
-        wireTotals[size] = (wireTotals[size] || 0) + lengthPerCircuit;
-      }
-      Object.entries(wireTotals).forEach(([size, len]) => {
-        addRow(
-          'Cables & Wires',
-          `Copper cable ${size}`,
-          Math.round(len),
-          'm',
-          'Prototype estimate (~20 m per circuit)'
+    const handleRoomSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+
+        if (!projectId) {
+            setError('Cannot add room: project ID not found.');
+            return;
+        }
+        if (!roomForm.name.trim()) {
+            setError('Room name is required');
+            return;
+        }
+        if (!roomForm.length_m || !roomForm.width_m) {
+            setError('Room dimensions are required');
+            return;
+        }
+
+        try {
+            setSavingRoom(true);
+
+            const { data, error } = await supabase
+                .from('rooms')
+                .insert({
+                    project_id: projectId,
+                    name: roomForm.name,
+                    usage: roomForm.usage,
+                    lighting_pref: roomForm.lighting_pref,
+                    length_m: Number(roomForm.length_m),
+                    width_m: Number(roomForm.width_m),
+                })
+                .select('*')
+                .single();
+
+            if (error) {
+                console.error('Supabase insert room error:', error);
+                throw new Error(error.message || 'Failed to add room');
+            }
+
+            setRooms((prev) => [...prev, data as Room]);
+            setRoomForm({
+                name: '',
+                usage: 'living',
+                lighting_pref: 'standard',
+                length_m: '',
+                width_m: '',
+            });
+
+            setDesignResult(null);
+            setAiMessages([]);
+            setOptText('');
+            setOptError(null);
+            setLayoutAiText('');
+            setLayoutAiError(null);
+        } catch (err: any) {
+            console.error(err);
+            setError(err.message || 'Failed to add room');
+        } finally {
+            setSavingRoom(false);
+        }
+    };
+
+    // ------------- Generate design -------------
+
+    const handleGenerateDesign = () => {
+        setError(null);
+
+        if (!projectId) {
+            setError('Cannot generate design: project ID not found.');
+            return;
+        }
+        if (rooms.length === 0) {
+            setError('Add at least one room before generating design.');
+            return;
+        }
+
+        try {
+            setDesignLoading(true);
+
+            const roomRecords: RoomRecord[] = rooms.map((r) => ({
+                id: r.id,
+                name: r.name,
+                usage: r.usage,
+                lighting_pref: r.lighting_pref,
+                length_m: Number(r.length_m),
+                width_m: Number(r.width_m),
+            }));
+
+            const result = generateDesign(roomRecords, layoutsState as any);
+            setDesignResult(result);
+
+            setAiMessages([]);
+            setAiInput('');
+            setAiError(null);
+            setRuleExplainText('');
+            setRuleExplainError(null);
+            setRuleExplainForId(null);
+            setOptText('');
+            setOptError(null);
+            setLayoutAiText('');
+            setLayoutAiError(null);
+
+            setTabIndex(0);
+        } catch (err: any) {
+            console.error(err);
+            setError(err.message || 'Failed to generate design');
+        } finally {
+            setDesignLoading(false);
+        }
+    };
+
+    // ------------- Compliance -------------
+
+    const complianceReport = useMemo(() => {
+        const roomInputs: RoomInput[] = rooms.map((r) => ({
+            id: r.id,
+            name: r.name,
+            usage:
+                r.usage === 'sleeping'
+                    ? 'bedroom'
+                    : r.usage === 'wet'
+                        ? 'bathroom'
+                        : r.usage === 'living'
+                            ? 'living'
+                            : r.usage,
+            length_m: Number(r.length_m || 3),
+            width_m: Number(r.width_m || 3),
+        }));
+
+        return evaluateCompliance(
+            roomInputs,
+            layoutsState,
+            (designResult as unknown as CE_DesignResult) || undefined,
+            { location: 'Mumbai, India' }
         );
-      });
-    }
+    }, [rooms, layoutsState, designResult]);
 
-    return rows;
-  }, [rooms, layoutsState, designResult]);
+    // ------------- BOM -------------
 
-  // ---------- AI Copilot ----------
-  const handleAiAsk = async () => {
-    if (!designResult || !project) {
-      setAiError('Generate a design first.');
-      return;
-    }
-    if (!aiInput.trim()) return;
+    const bom: BomRow[] = useMemo(() => {
+        const rows: BomRow[] = [];
+        if (rooms.length === 0) return rows;
 
-    const userText = aiInput.trim();
-    setAiError(null);
+        let lights = 0;
+        let fans = 0;
+        let socketsGeneral = 0;
+        let socketsAC = 0;
+        let socketsGeyser = 0;
+        let socketsAppliance = 0;
+        let switches = 0;
+        let mcbSymbols = 0;
+        let dbSymbols = 0;
 
-    const newMessages: AiMessage[] = [
-      ...aiMessages,
-      { role: 'user', text: userText },
-    ];
-    setAiMessages(newMessages);
-    setAiInput('');
-    setAiLoading(true);
+        for (const room of rooms) {
+            const layout: EditorRoomElement[] =
+                (layoutsState[room.id] as unknown as EditorRoomElement[]) || [];
+            for (const el of layout) {
+                const device = (el.meta?.device || '') as string;
 
-    try {
-      const res = await fetch('/api/ai/design-advice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project,
-          designResult,
-          complianceReport,
-          bom,
-          messages: newMessages,
-        }),
-      });
+                if (el.type === 'light') {
+                    if (device === 'fan') fans += 1;
+                    else lights += 1;
+                } else if (el.type === 'socket') {
+                    if (device === 'ac') socketsAC += 1;
+                    else if (device === 'geyser') socketsGeyser += 1;
+                    else if (device === 'appliance') socketsAppliance += 1;
+                    else socketsGeneral += 1;
+                } else if (el.type === 'switch') {
+                    if (device === 'mcb') mcbSymbols += 1;
+                    else if (device === 'db') dbSymbols += 1;
+                    else switches += 1;
+                }
+            }
+        }
 
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || 'AI request failed');
-      }
+        if (designResult) {
+            const layoutHasLights = lights + fans > 0;
+            const layoutHasSockets =
+                socketsGeneral + socketsAC + socketsGeyser + socketsAppliance > 0;
 
-      const data = await res.json();
-      const reply: string = data.reply || 'No answer received from AI.';
+            if (!layoutHasLights) {
+                lights = designResult.rooms.reduce(
+                    (sum, r) => sum + (r.fixtures || 0),
+                    0
+                );
+            }
+            if (!layoutHasSockets) {
+                socketsGeneral = designResult.rooms.reduce(
+                    (sum, r) => sum + (r.sockets || 0),
+                    0
+                );
+            }
+        }
 
-      setAiMessages((prev) => [
-        ...prev,
-        { role: 'assistant', text: reply },
-      ]);
-    } catch (err: any) {
-      console.error(err);
-      setAiError(err.message || 'Failed to get AI response.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
+        const addRow = (
+            category: string,
+            item: string,
+            qty: number,
+            unit: string,
+            notes?: string
+        ) => {
+            if (!qty || qty <= 0) return;
+            rows.push({ category, item, qty, unit, notes });
+        };
 
-  // ---------- Client Summary ----------
-  const handleGenerateClientSummary = async () => {
-    if (!project || !designResult) {
-      setClientSummaryError('Generate a design first.');
-      setClientSummaryOpen(true);
-      return;
-    }
+        addRow('Fixtures & Fittings', 'LED light points', lights, 'nos');
+        addRow('Fixtures & Fittings', 'Ceiling fan points', fans, 'nos');
+        addRow(
+            'Fixtures & Fittings',
+            'General 5/6A socket points',
+            socketsGeneral,
+            'nos'
+        );
+        addRow('Fixtures & Fittings', 'AC points', socketsAC, 'nos');
+        addRow('Fixtures & Fittings', 'Geyser points', socketsGeyser, 'nos');
+        addRow(
+            'Fixtures & Fittings',
+            'Heavy appliance points',
+            socketsAppliance,
+            'nos'
+        );
+        addRow('Fixtures & Fittings', 'Switch points', switches, 'nos');
 
-    setClientSummaryError(null);
-    setClientSummaryLoading(true);
-    setClientSummaryText('');
-    setClientSummaryOpen(true);
+        const dbQty =
+            dbSymbols ||
+            (designResult && designResult.circuits.length > 0 ? 1 : 0);
+        addRow('Protection Devices', 'Distribution board (DB)', dbQty, 'nos');
 
-    try {
-      const res = await fetch('/api/ai/client-summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project,
-          designResult,
-          complianceReport,
-          bom,
-        }),
-      });
+        if (designResult && designResult.circuits.length > 0) {
+            const wireTotals: Record<string, number> = {};
+            for (const c of designResult.circuits) {
+                const size = wireSizeForBreaker(c.breaker_A);
+                if (size === '-') continue;
+                const lengthPerCircuit = 20;
+                wireTotals[size] = (wireTotals[size] || 0) + lengthPerCircuit;
+            }
+            Object.entries(wireTotals).forEach(([size, len]) => {
+                addRow(
+                    'Cables & Wires',
+                    `Copper cable ${size}`,
+                    Math.round(len),
+                    'm',
+                    'Prototype estimate (~20 m per circuit)'
+                );
+            });
+        }
 
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || 'AI summary failed');
-      }
+        return rows;
+    }, [rooms, layoutsState, designResult]);
 
-      const data = await res.json();
-      setClientSummaryText(data.summary || 'No summary generated.');
-    } catch (err: any) {
-      console.error(err);
-      setClientSummaryError(err.message || 'Failed to generate summary.');
-    } finally {
-      setClientSummaryLoading(false);
-    }
-  };
+    // ------------- BOM pricing -------------
 
-  // ---------- Explain Rule ----------
-  const handleExplainRule = async (
-    finding: (typeof complianceReport.findings)[number]
-  ) => {
-    if (!finding) return;
-    setRuleExplainLoading(true);
-    setRuleExplainError(null);
-    setRuleExplainText('');
-    setRuleExplainForId(finding.id);
+    const pricedBom = useMemo(() => {
+        const rows: PricedBomRow[] = bom.map((row) => {
+            const unitPrice = PRICE_LIST[row.item];
+            const lineTotal =
+                unitPrice != null ? Math.round(unitPrice * row.qty) : undefined;
+            return { ...row, unitPrice, lineTotal };
+        });
 
-    try {
-      const res = await fetch('/api/ai/rules-qa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project,
-          designResult,
-          complianceReport,
-          finding,
-        }),
-      });
+        const total = rows.reduce(
+            (sum, row) => sum + (row.lineTotal ?? 0),
+            0
+        );
 
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || 'Failed to explain rule');
-      }
+        return { rows, total };
+    }, [bom]);
 
-      const data = await res.json();
-      setRuleExplainText(data.explanation || 'No explanation returned.');
-    } catch (err: any) {
-      console.error(err);
-      setRuleExplainError(err.message || 'Error explaining rule.');
-    } finally {
-      setRuleExplainLoading(false);
-    }
-  };
+    // ------------- AI Copilot -------------
 
-  // =========================================================
+    const handleAiAsk = async () => {
+        if (!designResult || !project) {
+            setAiError('Generate a design first.');
+            return;
+        }
+        if (!aiInput.trim()) return;
 
-  return (
-    <Box display="flex" flexDirection="column" gap={3}>
-      {/* Header */}
-      <Box>
-        <Typography variant="h4" sx={{ fontWeight: 600, mt: 1 }}>
-          Project Design
-        </Typography>
-        <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-          Define rooms and generate an initial electrical design using India
-          (Mumbai) rules.
-        </Typography>
-      </Box>
+        const userText = aiInput.trim();
+        setAiError(null);
 
-      {/* Project Header */}
-      <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
-        <CardContent>
-          {loading && !project ? (
-            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-              Loading project…
-            </Typography>
-          ) : project ? (
-            <>
-              <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                {project.name}
-              </Typography>
-              <Typography
-                variant="body2"
-                sx={{ color: 'text.secondary', mt: 0.5 }}
-              >
-                {project.type === 'res_2bhk'
-                  ? 'Residential – 2BHK'
-                  : project.type === 'small_office'
-                  ? 'Small Office'
-                  : project.type}
-                {' · '}
-                {project.city}, {project.country} · {project.standard}
-              </Typography>
-            </>
-          ) : (
-            <Typography variant="body2" color="error">
-              {error || 'Project not found.'}
-            </Typography>
-          )}
-        </CardContent>
-      </Card>
+        const newMessages: AiMessage[] = [
+            ...aiMessages,
+            { role: 'user', text: userText },
+        ];
+        setAiMessages(newMessages);
+        setAiInput('');
+        setAiLoading(true);
 
-      {/* Add Room */}
-      <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
-        <CardContent>
-          <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
-            Add Room
-          </Typography>
-          <Box
-            component="form"
-            onSubmit={handleRoomSubmit}
-            display="flex"
-            flexWrap="wrap"
-            gap={2}
-            alignItems="center"
-          >
-            <TextField
-              label="Room Name"
-              size="small"
-              value={roomForm.name}
-              onChange={(e) =>
-                setRoomForm((prev) => ({ ...prev, name: e.target.value }))
-              }
-              sx={{ minWidth: 200 }}
-            />
-            <Select
-              size="small"
-              value={roomForm.usage}
-              onChange={(e) =>
-                setRoomForm((prev) => ({
-                  ...prev,
-                  usage: e.target.value as Room['usage'],
-                }))
-              }
-              sx={{ minWidth: 160 }}
-            >
-              <MenuItem value="living">Living</MenuItem>
-              <MenuItem value="sleeping">Bedroom</MenuItem>
-              <MenuItem value="office">Office</MenuItem>
-              <MenuItem value="wet">Bathroom / Wet</MenuItem>
-              <MenuItem value="other">Other</MenuItem>
-            </Select>
-            <Select
-              size="small"
-              value={roomForm.lighting_pref}
-              onChange={(e) =>
-                setRoomForm((prev) => ({
-                  ...prev,
-                  lighting_pref: e.target.value as Room['lighting_pref'],
-                }))
-              }
-              sx={{ minWidth: 160 }}
-            >
-              <MenuItem value="standard">Standard</MenuItem>
-              <MenuItem value="bright">Bright</MenuItem>
-              <MenuItem value="cozy">Cozy</MenuItem>
-            </Select>
-            <TextField
-              label="Length (m)"
-              size="small"
-              type="number"
-              inputProps={{ step: '0.1', min: '1' }}
-              value={roomForm.length_m}
-              onChange={(e) =>
-                setRoomForm((prev) => ({ ...prev, length_m: e.target.value }))
-              }
-              sx={{ width: 120 }}
-            />
-            <TextField
-              label="Width (m)"
-              size="small"
-              type="number"
-              inputProps={{ step: '0.1', min: '1' }}
-              value={roomForm.width_m}
-              onChange={(e) =>
-                setRoomForm((prev) => ({ ...prev, width_m: e.target.value }))
-              }
-              sx={{ width: 120 }}
-            />
+        try {
+            const res = await fetch('/api/ai/design-advice', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project,
+                    designResult,
+                    complianceReport,
+                    bom,
+                    pricedBom,
+                    messages: newMessages,
+                }),
+            });
 
-            <Box flexGrow={1} />
+            if (!res.ok) {
+                const text = await res.text();
+                throw new Error(text || 'AI request failed');
+            }
 
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={savingRoom}
-              sx={{ borderRadius: 2, textTransform: 'none' }}
-            >
-              {savingRoom ? 'Adding…' : 'Add Room'}
-            </Button>
-          </Box>
+            const data = await res.json();
+            const reply: string = data.reply || 'No answer received from AI.';
 
-          {/* Rooms table */}
-          {rooms.length > 0 && (
-            <Box mt={3}>
-              <Typography
-                variant="subtitle1"
-                sx={{ fontWeight: 600, mb: 1 }}
-              >
-                Rooms in Project
-              </Typography>
-              <Box component="table" sx={{ width: '100%', borderSpacing: 0 }}>
-                <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
-                  <Box
-                    component="tr"
-                    sx={{ '& th': { padding: '6px 10px', fontSize: '0.8rem' } }}
-                  >
-                    <Box component="th" align="left">
-                      Name
-                    </Box>
-                    <Box component="th" align="left">
-                      Usage
-                    </Box>
-                    <Box component="th" align="left">
-                      Lighting
-                    </Box>
-                    <Box component="th" align="left">
-                      Size (m)
-                    </Box>
-                  </Box>
-                </Box>
-                <Box component="tbody">
-                  {rooms.map((r) => (
-                    <Box
-                      component="tr"
-                      key={r.id}
-                      sx={{
-                        '& td': { padding: '6px 10px', fontSize: '0.85rem' },
-                        '&:nth-of-type(even)': {
-                          backgroundColor: '#fafbff',
-                        },
-                      }}
-                    >
-                      <Box component="td">{r.name}</Box>
-                      <Box component="td">{r.usage}</Box>
-                      <Box component="td">{r.lighting_pref}</Box>
-                      <Box component="td">
-                        {Number(r.length_m).toFixed(1)} ×{' '}
-                        {Number(r.width_m).toFixed(1)}
-                      </Box>
-                    </Box>
-                  ))}
-                </Box>
-              </Box>
+            setAiMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
+        } catch (err: any) {
+            console.error(err);
+            setAiError(err.message || 'Failed to get AI response.');
+        } finally {
+            setAiLoading(false);
+        }
+    };
+
+    // ------------- AI Optimise Design -------------
+
+    const handleOptimiseDesign = async () => {
+        if (!designResult || !project) {
+            setOptError('Generate a design first.');
+            return;
+        }
+
+        setOptError(null);
+        setOptText('');
+        setOptLoading(true);
+
+        try {
+            const res = await fetch('/api/ai/optimise-design', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project,
+                    designResult,
+                    complianceReport,
+                    bom,
+                    pricedBom,
+                }),
+            });
+
+            if (!res.ok) {
+                const text = await res.text();
+                console.error('Optimise API error:', res.status, text);
+
+                if (res.status === 404) {
+                    throw new Error(
+                        'Optimisation API route not found. Check app/api/ai/optimise-design/route.ts and restart the dev server.'
+                    );
+                }
+
+                throw new Error('AI optimisation failed. Check server logs for details.');
+            }
+
+            const data = await res.json();
+            setOptText(data.suggestions || 'No optimisation suggestions returned.');
+        } catch (err: any) {
+            console.error(err);
+            setOptError(err.message || 'Failed to get optimisation suggestions.');
+        } finally {
+            setOptLoading(false);
+        }
+    };
+
+    // ------------- Client Summary -------------
+
+    const handleGenerateClientSummary = async () => {
+        if (!project || !designResult) {
+            setClientSummaryError('Generate a design first.');
+            setClientSummaryOpen(true);
+            return;
+        }
+
+        setClientSummaryError(null);
+        setClientSummaryLoading(true);
+        setClientSummaryText('');
+        setClientSummaryOpen(true);
+
+        try {
+            const res = await fetch('/api/ai/client-summary', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project,
+                    designResult,
+                    complianceReport,
+                    bom,
+                    pricedBom,
+                }),
+            });
+
+            if (!res.ok) {
+                const text = await res.text();
+                throw new Error(text || 'AI summary failed');
+            }
+
+            const data = await res.json();
+            setClientSummaryText(data.summary || 'No summary generated.');
+        } catch (err: any) {
+            console.error(err);
+            setClientSummaryError(err.message || 'Failed to generate summary.');
+        } finally {
+            setClientSummaryLoading(false);
+        }
+    };
+
+    // ------------- Explain Rule -------------
+
+    const handleExplainRule = async (
+        finding: (typeof complianceReport.findings)[number]
+    ) => {
+        if (!finding) return;
+        setRuleExplainLoading(true);
+        setRuleExplainError(null);
+        setRuleExplainText('');
+        setRuleExplainForId(finding.id);
+
+        try {
+            const res = await fetch('/api/ai/rules-qa', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project,
+                    designResult,
+                    complianceReport,
+                    finding,
+                }),
+            });
+
+            if (!res.ok) {
+                const text = await res.text();
+                throw new Error(text || 'Failed to explain rule');
+            }
+
+            const data = await res.json();
+            setRuleExplainText(data.explanation || 'No explanation returned.');
+        } catch (err: any) {
+            console.error(err);
+            setRuleExplainError(err.message || 'Error explaining rule.');
+        } finally {
+            setRuleExplainLoading(false);
+        }
+    };
+
+    // ------------- AI Layout Review (new) -------------
+
+    const handleLayoutReview = async () => {
+        if (!project || rooms.length === 0) {
+            setLayoutAiError('Define rooms first.');
+            setTabIndex(6);
+            return;
+        }
+
+        const hasAnyLayout = Object.values(layoutsState).some(
+            (arr) => arr && arr.length > 0
+        );
+
+        if (!hasAnyLayout && !designResult) {
+            setLayoutAiError(
+                'Add some elements in the layout or generate a design before asking AI.'
+            );
+            setTabIndex(6);
+            return;
+        }
+
+        setLayoutAiError(null);
+        setLayoutAiText('');
+        setLayoutAiLoading(true);
+        setTabIndex(6);
+
+        try {
+            const roomInputs: RoomInput[] = rooms.map((r) => ({
+                id: r.id,
+                name: r.name,
+                usage:
+                    r.usage === 'sleeping'
+                        ? 'bedroom'
+                        : r.usage === 'wet'
+                            ? 'bathroom'
+                            : r.usage === 'living'
+                                ? 'living'
+                                : r.usage,
+                length_m: Number(r.length_m || 3),
+                width_m: Number(r.width_m || 3),
+            }));
+
+            const res = await fetch('/api/ai/review', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    project,
+                    rooms: roomInputs,
+                    layouts: layoutsState,
+                    designResult,
+                    complianceReport,
+                    location: 'Mumbai, India',
+                }),
+            });
+
+            if (!res.ok) {
+                const text = await res.text();
+                console.error('Layout review AI error:', res.status, text);
+                throw new Error('AI layout review failed.');
+            }
+
+            const data = await res.json();
+            setLayoutAiText(
+                data.suggestions || 'No layout suggestions returned by AI.'
+            );
+        } catch (err: any) {
+            console.error(err);
+            setLayoutAiError(err.message || 'Failed to get layout review.');
+        } finally {
+            setLayoutAiLoading(false);
+        }
+    };
+
+    // ======================================================
+
+    return (
+        <Box display="flex" flexDirection="column" gap={3}>
+            {/* Header */}
+            <Box>
+                <Typography variant="h4" sx={{ fontWeight: 600, mt: 1 }}>
+                    Project Design
+                </Typography>
+                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                    Define rooms and generate an initial electrical design using India
+                    (Mumbai) rules.
+                </Typography>
             </Box>
-          )}
-        </CardContent>
-      </Card>
 
-      {/* Error banner */}
-      {error && (
-        <Typography
-          variant="body2"
-          sx={{ color: 'error.main', fontSize: '0.9rem' }}
-        >
-          {error}
-        </Typography>
-      )}
-
-      {/* Main Design Tabs */}
-      <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
-        <CardContent>
-          <Box
-            display="flex"
-            alignItems="center"
-            justifyContent="space-between"
-            mb={2}
-          >
-            <Typography variant="h6" sx={{ fontWeight: 600 }}>
-              Design & Layout
-            </Typography>
-            <Button
-              variant="contained"
-              disabled={designLoading || rooms.length === 0}
-              onClick={handleGenerateDesign}
-              sx={{ borderRadius: 2, textTransform: 'none' }}
-            >
-              {designLoading ? 'Generating…' : 'Generate Design'}
-            </Button>
-          </Box>
-
-          {rooms.length === 0 && (
-            <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
-              Add a few rooms above, then generate a design.
-            </Typography>
-          )}
-
-          <Tabs
-            value={tabIndex}
-            onChange={(_, v) => setTabIndex(v)}
-            variant="scrollable"
-            scrollButtons="auto"
-            sx={{ borderBottom: '1px solid #e0e0e0', mb: 2 }}
-          >
-            <Tab label="Design Summary" />
-            <Tab label="Circuits" />
-            <Tab label="BOM" />
-            <Tab label="Compliance" />
-            <Tab label="Layout" />
-          </Tabs>
-
-          {/* Tab 0: Design Summary + AI + Client Summary */}
-          {tabIndex === 0 && (
-            <Box
-              mt={1}
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: '2fr 1.2fr' },
-                gap: 2,
-                alignItems: 'flex-start',
-              }}
-            >
-              {/* Left: Design summary */}
-              <Box display="flex" flexDirection="column" gap={2}>
-                {designResult ? (
-                  <>
-                    <Box>
-                      <Typography
-                        variant="subtitle1"
-                        sx={{ fontWeight: 600, mb: 0.5 }}
-                      >
-                        Load Summary
-                      </Typography>
-                      <Typography variant="body2">
-                        Total lighting load:{' '}
-                        <strong>{designResult.totalLightingLoadW} W</strong> ·
-                        Total socket load:{' '}
-                        <strong>{designResult.totalSocketLoadW} W</strong>
-                      </Typography>
-                      {designResult.circuits &&
-                        designResult.circuits.length > 0 && (
-                          <Typography variant="body2">
-                            Main circuits:{' '}
-                            {designResult.circuits.map((c, idx) => (
-                              <span key={c.id}>
-                                {idx > 0 ? ' · ' : ''}
-                                {c.name} – {c.breaker_A} A
-                              </span>
-                            ))}
-                          </Typography>
-                        )}
-                    </Box>
-
-                    {designResult.warnings &&
-                      designResult.warnings.length > 0 && (
-                        <Box>
-                          <Typography
-                            variant="subtitle1"
-                            sx={{ fontWeight: 600, mb: 0.5 }}
-                          >
-                            Warnings
-                          </Typography>
-                          {designResult.warnings.map((w, idx) => (
-                            <Typography
-                              key={idx}
-                              variant="body2"
-                              sx={{ color: 'warning.main' }}
-                            >
-                              • {w}
+            {/* Project Header */}
+            <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
+                <CardContent>
+                    {loading && !project ? (
+                        <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                            Loading project…
+                        </Typography>
+                    ) : project ? (
+                        <>
+                            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                                {project.name}
                             </Typography>
-                          ))}
-                        </Box>
-                      )}
-
-                    <Box>
-                      <Typography
-                        variant="subtitle1"
-                        sx={{ fontWeight: 600, mb: 0.5 }}
-                      >
-                        Room-wise Fixtures & Sockets
-                      </Typography>
-                      <Box
-                        component="table"
-                        sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
-                      >
-                        <Box
-                          component="thead"
-                          sx={{ backgroundColor: '#f1f3f8' }}
-                        >
-                          <Box
-                            component="tr"
-                            sx={{
-                              '& th': {
-                                padding: '6px 10px',
-                                fontSize: '0.8rem',
-                              },
-                            }}
-                          >
-                            <Box component="th" align="left">
-                              Room
-                            </Box>
-                            <Box component="th" align="left">
-                              Fixtures (12W)
-                            </Box>
-                            <Box component="th" align="left">
-                              Sockets
-                            </Box>
-                            <Box component="th" align="left">
-                              Lighting Load (W)
-                            </Box>
-                            <Box component="th" align="left">
-                              Socket Load (W)
-                            </Box>
-                          </Box>
-                        </Box>
-                        <Box component="tbody">
-                          {designResult.rooms.map((rd) => (
-                            <Box
-                              component="tr"
-                              key={rd.roomId}
-                              sx={{
-                                '& td': {
-                                  padding: '6px 10px',
-                                  fontSize: '0.85rem',
-                                },
-                                '&:nth-of-type(even)': {
-                                  backgroundColor: '#fafbff',
-                                },
-                              }}
+                            <Typography
+                                variant="body2"
+                                sx={{ color: 'text.secondary', mt: 0.5 }}
                             >
-                              <Box component="td">{rd.roomName}</Box>
-                              <Box component="td">{rd.fixtures}</Box>
-                              <Box component="td">{rd.sockets}</Box>
-                              <Box component="td">{rd.lightingLoadW}</Box>
-                              <Box component="td">{rd.socketLoadW}</Box>
+                                {project.type === 'res_2bhk'
+                                    ? 'Residential – 2BHK'
+                                    : project.type === 'small_office'
+                                        ? 'Small Office'
+                                        : project.type}
+                                {' · '}
+                                {project.city}, {project.country} · {project.standard}
+                            </Typography>
+                        </>
+                    ) : (
+                        <Typography variant="body2" color="error">
+                            {error || 'Project not found.'}
+                        </Typography>
+                    )}
+                </CardContent>
+            </Card>
+
+            {/* Add Room */}
+            <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
+                <CardContent>
+                    <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
+                        Add Room
+                    </Typography>
+                    <Box
+                        component="form"
+                        onSubmit={handleRoomSubmit}
+                        display="flex"
+                        flexWrap="wrap"
+                        gap={2}
+                        alignItems="center"
+                    >
+                        <TextField
+                            label="Room Name"
+                            size="small"
+                            value={roomForm.name}
+                            onChange={(e) =>
+                                setRoomForm((prev) => ({ ...prev, name: e.target.value }))
+                            }
+                            sx={{ minWidth: 200 }}
+                        />
+                        <Select
+                            size="small"
+                            value={roomForm.usage}
+                            onChange={(e) =>
+                                setRoomForm((prev) => ({
+                                    ...prev,
+                                    usage: e.target.value as Room['usage'],
+                                }))
+                            }
+                            sx={{ minWidth: 160 }}
+                        >
+                            <MenuItem value="living">Living</MenuItem>
+                            <MenuItem value="sleeping">Bedroom</MenuItem>
+                            <MenuItem value="office">Office</MenuItem>
+                            <MenuItem value="wet">Bathroom / Wet</MenuItem>
+                            <MenuItem value="other">Other</MenuItem>
+                        </Select>
+                        <Select
+                            size="small"
+                            value={roomForm.lighting_pref}
+                            onChange={(e) =>
+                                setRoomForm((prev) => ({
+                                    ...prev,
+                                    lighting_pref: e.target.value as Room['lighting_pref'],
+                                }))
+                            }
+                            sx={{ minWidth: 160 }}
+                        >
+                            <MenuItem value="standard">Standard</MenuItem>
+                            <MenuItem value="bright">Bright</MenuItem>
+                            <MenuItem value="cozy">Cozy</MenuItem>
+                        </Select>
+                        <TextField
+                            label="Length (m)"
+                            size="small"
+                            type="number"
+                            inputProps={{ step: '0.1', min: '1' }}
+                            value={roomForm.length_m}
+                            onChange={(e) =>
+                                setRoomForm((prev) => ({ ...prev, length_m: e.target.value }))
+                            }
+                            sx={{ width: 120 }}
+                        />
+                        <TextField
+                            label="Width (m)"
+                            size="small"
+                            type="number"
+                            inputProps={{ step: '0.1', min: '1' }}
+                            value={roomForm.width_m}
+                            onChange={(e) =>
+                                setRoomForm((prev) => ({ ...prev, width_m: e.target.value }))
+                            }
+                            sx={{ width: 120 }}
+                        />
+
+                        <Box flexGrow={1} />
+
+                        <Button
+                            type="submit"
+                            variant="contained"
+                            disabled={savingRoom}
+                            sx={{ borderRadius: 2, textTransform: 'none' }}
+                        >
+                            {savingRoom ? 'Adding…' : 'Add Room'}
+                        </Button>
+                    </Box>
+
+                    {rooms.length > 0 && (
+                        <Box mt={3}>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{ fontWeight: 600, mb: 1 }}
+                            >
+                                Rooms in Project
+                            </Typography>
+                            <Box component="table" sx={{ width: '100%', borderSpacing: 0 }}>
+                                <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
+                                    <Box
+                                        component="tr"
+                                        sx={{ '& th': { padding: '6px 10px', fontSize: '0.8rem' } }}
+                                    >
+                                        <Box component="th" align="left">
+                                            Name
+                                        </Box>
+                                        <Box component="th" align="left">
+                                            Usage
+                                        </Box>
+                                        <Box component="th" align="left">
+                                            Lighting
+                                        </Box>
+                                        <Box component="th" align="left">
+                                            Size (m)
+                                        </Box>
+                                    </Box>
+                                </Box>
+                                <Box component="tbody">
+                                    {rooms.map((r) => (
+                                        <Box
+                                            component="tr"
+                                            key={r.id}
+                                            sx={{
+                                                '& td': { padding: '6px 10px', fontSize: '0.85rem' },
+                                                '&:nth-of-type(even)': {
+                                                    backgroundColor: '#fafbff',
+                                                },
+                                            }}
+                                        >
+                                            <Box component="td">{r.name}</Box>
+                                            <Box component="td">{r.usage}</Box>
+                                            <Box component="td">{r.lighting_pref}</Box>
+                                            <Box component="td">
+                                                {Number(r.length_m).toFixed(1)} ×{' '}
+                                                {Number(r.width_m).toFixed(1)}
+                                            </Box>
+                                        </Box>
+                                    ))}
+                                </Box>
                             </Box>
-                          ))}
                         </Box>
-                      </Box>
-                    </Box>
-                  </>
-                ) : (
-                  <Typography
+                    )}
+                </CardContent>
+            </Card>
+
+            {/* Error banner */}
+            {error && (
+                <Typography
                     variant="body2"
-                    sx={{ color: 'text.secondary' }}
-                  >
-                    Run “Generate Design” to view load summary.
-                  </Typography>
-                )}
-              </Box>
-
-              {/* Right: AI Design Copilot + Client summary button */}
-              <Box
-                sx={{
-                  borderRadius: 2,
-                  border: '1px solid #e0e0e0',
-                  backgroundColor: '#fafbff',
-                  p: 2,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  height: { xs: 'auto', md: 360 },
-                }}
-              >
-                <Typography
-                  variant="subtitle1"
-                  sx={{ fontWeight: 600, mb: 0.5 }}
+                    sx={{ color: 'error.main', fontSize: '0.9rem' }}
                 >
-                  AI Design Copilot (beta)
+                    {error}
                 </Typography>
-                <Typography
-                  variant="body2"
-                  sx={{ color: 'text.secondary', mb: 1 }}
-                >
-                  Ask questions about this design, circuits, loads, or safety
-                  based on Mumbai/India residential norms.
-                </Typography>
-
-                <Box
-                  sx={{
-                    flexGrow: 1,
-                    overflowY: 'auto',
-                    borderRadius: 1,
-                    border: '1px solid #e0e0e0',
-                    p: 1,
-                    mb: 1,
-                    backgroundColor: 'white',
-                    maxHeight: 220,
-                  }}
-                >
-                  {aiMessages.length === 0 ? (
-                    <Typography
-                      variant="body2"
-                      sx={{ color: 'text.secondary', fontSize: '0.85rem' }}
-                    >
-                      Example questions:
-                      <br />• “Is this design future-proof for adding one more
-                      AC?”
-                      <br />• “Why did you choose these breaker sizes?”
-                      <br />• “Is this enough lighting for the living room?”
-                    </Typography>
-                  ) : (
-                    aiMessages.map((m, idx) => (
-                      <Box
-                        key={idx}
-                        sx={{
-                          mb: 1,
-                          textAlign: m.role === 'user' ? 'right' : 'left',
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            display: 'inline-block',
-                            px: 1,
-                            py: 0.5,
-                            borderRadius: 1.5,
-                            backgroundColor:
-                              m.role === 'user' ? '#e3f2fd' : '#f5f5f5',
-                            fontSize: '0.85rem',
-                          }}
-                        >
-                          {m.text}
-                        </Box>
-                      </Box>
-                    ))
-                  )}
-                </Box>
-
-                <TextField
-                  size="small"
-                  multiline
-                  minRows={2}
-                  maxRows={4}
-                  placeholder={
-                    designResult
-                      ? 'Type your question about this design…'
-                      : 'Generate a design first, then ask AI.'
-                  }
-                  value={aiInput}
-                  onChange={(e) => setAiInput(e.target.value)}
-                  disabled={!designResult || aiLoading}
-                />
-                <Box
-                  sx={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    mt: 1,
-                  }}
-                >
-                  <Typography
-                    variant="caption"
-                    sx={{ color: 'text.secondary' }}
-                  >
-                    AI uses your project data, circuits, compliance & BOM.
-                  </Typography>
-                  <Box display="flex" gap={1}>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      onClick={handleAiAsk}
-                      disabled={
-                        !designResult || aiLoading || !aiInput.trim()
-                      }
-                      sx={{ borderRadius: 2, textTransform: 'none' }}
-                    >
-                      {aiLoading ? 'Thinking…' : 'Ask AI'}
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      onClick={handleGenerateClientSummary}
-                      disabled={!designResult || clientSummaryLoading}
-                      sx={{ borderRadius: 2, textTransform: 'none' }}
-                    >
-                      {clientSummaryLoading
-                        ? 'Creating…'
-                        : 'Client Summary'}
-                    </Button>
-                  </Box>
-                </Box>
-
-                {aiError && (
-                  <Typography
-                    variant="caption"
-                    sx={{ color: 'error.main', mt: 0.5 }}
-                  >
-                    {aiError}
-                  </Typography>
-                )}
-              </Box>
-            </Box>
-          )}
-
-          {/* Tab 1: Circuit summary */}
-          {tabIndex === 1 && (
-            <Box mt={1}>
-              {designResult && designResult.circuits.length > 0 ? (
-                <Box>
-                  <Typography
-                    variant="subtitle1"
-                    sx={{ fontWeight: 600, mb: 0.5 }}
-                  >
-                    Circuit Summary
-                  </Typography>
-                  <Box
-                    component="table"
-                    sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
-                  >
-                    <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
-                      <Box
-                        component="tr"
-                        sx={{
-                          '& th': { padding: '6px 10px', fontSize: '0.8rem' },
-                        }}
-                      >
-                        <Box component="th" align="left">
-                          Circuit
-                        </Box>
-                        <Box component="th" align="left">
-                          Type
-                        </Box>
-                        <Box component="th" align="left">
-                          Load (W)
-                        </Box>
-                        <Box component="th" align="left">
-                          Breaker (A)
-                        </Box>
-                        <Box component="th" align="left">
-                          Suggested Wire Size
-                        </Box>
-                      </Box>
-                    </Box>
-                    <Box component="tbody">
-                      {designResult.circuits.map((c) => (
-                        <Box
-                          component="tr"
-                          key={c.id}
-                          sx={{
-                            '& td': {
-                              padding: '6px 10px',
-                              fontSize: '0.85rem',
-                            },
-                            '&:nth-of-type(even)': {
-                              backgroundColor: '#fafbff',
-                            },
-                          }}
-                        >
-                          <Box component="td">{c.name}</Box>
-                          <Box component="td">
-                            {circuitTypeLabel(c.id, c.name)}
-                          </Box>
-                          <Box component="td">{Math.round(c.load_W)}</Box>
-                          <Box component="td">{c.breaker_A}</Box>
-                          <Box component="td">
-                            {wireSizeForBreaker(c.breaker_A)}
-                          </Box>
-                        </Box>
-                      ))}
-                    </Box>
-                  </Box>
-                </Box>
-              ) : (
-                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                  Run “Generate Design” to view circuit details.
-                </Typography>
-              )}
-            </Box>
-          )}
-
-          {/* Tab 2: BOM */}
-          {tabIndex === 2 && (
-            <Box mt={1}>
-              <Typography
-                variant="subtitle1"
-                sx={{ fontWeight: 600, mb: 0.5 }}
-              >
-                Bill of Materials (Prototype)
-              </Typography>
-              <Typography
-                variant="body2"
-                sx={{ color: 'text.secondary', mb: 1 }}
-              >
-                Quantities are based on current layout and design. Wire lengths
-                are approximate (prototype) and should be refined during detailed
-                design.
-              </Typography>
-
-              {bom.length === 0 ? (
-                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                  Add layout elements and run “Generate Design” to see BOM.
-                </Typography>
-              ) : (
-                <Box
-                  component="table"
-                  sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
-                >
-                  <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
-                    <Box
-                      component="tr"
-                      sx={{
-                        '& th': { padding: '6px 10px', fontSize: '0.8rem' },
-                      }}
-                    >
-                      <Box component="th" align="left">
-                        Category
-                      </Box>
-                      <Box component="th" align="left">
-                        Item
-                      </Box>
-                      <Box component="th" align="right">
-                        Qty
-                      </Box>
-                      <Box component="th" align="left">
-                        Unit
-                      </Box>
-                      <Box component="th" align="left">
-                        Notes
-                      </Box>
-                    </Box>
-                  </Box>
-                  <Box component="tbody">
-                    {bom.map((row, idx) => (
-                      <Box
-                        component="tr"
-                        key={idx}
-                        sx={{
-                          '& td': {
-                            padding: '6px 10px',
-                            fontSize: '0.85rem',
-                          },
-                          '&:nth-of-type(even)': {
-                            backgroundColor: '#fafbff',
-                          },
-                        }}
-                      >
-                        <Box component="td">{row.category}</Box>
-                        <Box component="td">{row.item}</Box>
-                        <Box component="td" align="right">
-                          {row.qty}
-                        </Box>
-                        <Box component="td">{row.unit}</Box>
-                        <Box component="td">
-                          {row.notes || (
-                            <span style={{ color: '#999' }}>—</span>
-                          )}
-                        </Box>
-                      </Box>
-                    ))}
-                  </Box>
-                </Box>
-              )}
-            </Box>
-          )}
-
-          {/* Tab 3: Compliance */}
-          {tabIndex === 3 && (
-            <Box mt={1}>
-              <Typography
-                variant="subtitle1"
-                sx={{ fontWeight: 600, mb: 0.5 }}
-              >
-                Compliance & Safety Report
-              </Typography>
-              <Typography variant="body2" sx={{ mb: 0.5 }}>
-                Score: <strong>{complianceReport.score}%</strong>
-              </Typography>
-              <Typography
-                variant="body2"
-                sx={{ color: 'text.secondary', mb: 1 }}
-              >
-                Summary: {complianceReport.summary.totalRooms} rooms —{' '}
-                {complianceReport.summary.roomsWithIssues} rooms with issues.
-              </Typography>
-
-              {complianceReport.findings.length === 0 ? (
-                <Typography
-                  variant="body2"
-                  sx={{ color: 'text.secondary' }}
-                >
-                  No issues found.
-                </Typography>
-              ) : (
-                <>
-                  {complianceReport.findings.slice(0, 12).map((f) => (
-                    <Box
-                      key={f.id}
-                      sx={{
-                        mb: 0.5,
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 1,
-                      }}
-                    >
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          flexGrow: 1,
-                          color:
-                            f.level === 'critical'
-                              ? 'error.main'
-                              : f.level === 'warning'
-                              ? 'warning.main'
-                              : 'text.secondary',
-                        }}
-                      >
-                        {f.level === 'critical'
-                          ? '❗'
-                          : f.level === 'warning'
-                          ? '⚠️'
-                          : 'ℹ️'}{' '}
-                        {f.message}
-                        {f.suggestion ? (
-                          <strong> — {f.suggestion}</strong>
-                        ) : null}
-                      </Typography>
-                      <Button
-                        size="small"
-                        variant="text"
-                        sx={{ textTransform: 'none', minWidth: 0, p: 0 }}
-                        onClick={() => handleExplainRule(f)}
-                      >
-                        Explain
-                      </Button>
-                    </Box>
-                  ))}
-                  {complianceReport.findings.length > 12 && (
-                    <Typography
-                      variant="body2"
-                      sx={{ color: 'text.secondary', mt: 1 }}
-                    >
-                      Showing first 12 findings. Check console for full report.
-                    </Typography>
-                  )}
-
-                  {/* Rule explanation panel */}
-                  {(ruleExplainLoading ||
-                    ruleExplainText ||
-                    ruleExplainError) && (
-                    <Box
-                      mt={2}
-                      sx={{
-                        borderRadius: 2,
-                        border: '1px solid #e0e0e0',
-                        p: 2,
-                        backgroundColor: '#fafbff',
-                      }}
-                    >
-                      <Typography
-                        variant="subtitle1"
-                        sx={{ fontWeight: 600, mb: 0.5 }}
-                      >
-                        Rule Explanation
-                      </Typography>
-                      {ruleExplainLoading ? (
-                        <Typography variant="body2">
-                          Explaining rule
-                          {ruleExplainForId ? ` (${ruleExplainForId})` : ''}…
-                        </Typography>
-                      ) : ruleExplainError ? (
-                        <Typography
-                          variant="body2"
-                          sx={{ color: 'error.main' }}
-                        >
-                          {ruleExplainError}
-                        </Typography>
-                      ) : (
-                        <Typography
-                          variant="body2"
-                          sx={{ whiteSpace: 'pre-line' }}
-                        >
-                          {ruleExplainText}
-                        </Typography>
-                      )}
-                    </Box>
-                  )}
-                </>
-              )}
-            </Box>
-          )}
-
-          {/* Tab 4: Layout (wiring preview + editor) */}
-          {tabIndex === 4 && (
-            <Box mt={1}>
-              {rooms.length === 0 ? (
-                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                  Add at least one room above to start designing the layout.
-                </Typography>
-              ) : (
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-                    gap: 2,
-                    alignItems: 'flex-start',
-                  }}
-                >
-                  <RoomWiringPreview
-                    rooms={rooms.map((r) => ({
-                      id: r.id,
-                      name: r.name,
-                      length_m: Number(r.length_m),
-                      width_m: Number(r.width_m),
-                    }))}
-                    layouts={layoutsState}
-                  />
-
-                  <RoomLayoutEditor
-                    rooms={rooms.map((r) => ({
-                      id: r.id,
-                      name: r.name,
-                      length_m: Number(r.length_m),
-                      width_m: Number(r.width_m),
-                    }))}
-                    layouts={layoutsState}
-                    onChange={(roomId, elements) =>
-                      setLayoutsState((prev) => ({
-                        ...prev,
-                        [roomId]: elements,
-                      }))
-                    }
-                  />
-                </Box>
-              )}
-            </Box>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Client Summary Modal */}
-      {clientSummaryOpen && (
-        <Box
-          sx={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            width: '100vw',
-            height: '100vh',
-            bgcolor: 'rgba(0,0,0,0.35)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 2000,
-            p: 2,
-          }}
-          onClick={() => setClientSummaryOpen(false)}
-        >
-          <Card
-            sx={{ maxWidth: 600, width: '100%', maxHeight: '80vh', p: 2 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
-              Client-Friendly Summary
-            </Typography>
-            {clientSummaryLoading ? (
-              <Typography>Generating summary…</Typography>
-            ) : clientSummaryError ? (
-              <Typography color="error">{clientSummaryError}</Typography>
-            ) : (
-              <Typography sx={{ whiteSpace: 'pre-line' }}>
-                {clientSummaryText}
-              </Typography>
             )}
-            <Box mt={2} display="flex" justifyContent="flex-end">
-              <Button
-                variant="contained"
-                onClick={() => setClientSummaryOpen(false)}
-              >
-                Close
-              </Button>
-            </Box>
-          </Card>
+
+            {/* Main Design Tabs */}
+            <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
+                <CardContent>
+                    <Box
+                        display="flex"
+                        alignItems="center"
+                        justifyContent="space-between"
+                        mb={2}
+                    >
+                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                            Design & Layout
+                        </Typography>
+                        <Box display="flex" gap={1}>
+                            <Button
+                                variant="contained"
+                                disabled={designLoading || rooms.length === 0}
+                                onClick={handleGenerateDesign}
+                                sx={{ borderRadius: 2, textTransform: 'none' }}
+                            >
+                                {designLoading ? 'Generating…' : 'Generate Design'}
+                            </Button>
+                            <Button
+                                variant="outlined"
+                                disabled={!projectId || rooms.length === 0}
+                                onClick={() =>
+                                    router.push(`/projects/${projectId}/report`)
+                                }
+                                sx={{ borderRadius: 2, textTransform: 'none' }}
+                            >
+                                View Report / PDF
+                            </Button>
+                        </Box>
+                    </Box>
+
+                    {rooms.length === 0 && (
+                        <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
+                            Add a few rooms above, then generate a design.
+                        </Typography>
+                    )}
+
+                    <Tabs
+                        value={tabIndex}
+                        onChange={(_, v) => setTabIndex(v)}
+                        variant="scrollable"
+                        scrollButtons="auto"
+                        sx={{ borderBottom: '1px solid #e0e0e0', mb: 2 }}
+                    >
+                        <Tab label="Design Summary" />
+                        <Tab label="Circuits" />
+                        <Tab label="BOM" />
+                        <Tab label="Compliance" />
+                        <Tab label="Layout" />
+                        <Tab label="Pricing / Cost" />
+                        <Tab label="AI Suggestions" />
+                    </Tabs>
+
+                    {/* Tab 0: Design Summary + Design Copilot */}
+                    {tabIndex === 0 && (
+                        <Box
+                            mt={1}
+                            sx={{
+                                display: 'grid',
+                                gridTemplateColumns: { xs: '1fr', md: '2fr 1.2fr' },
+                                gap: 2,
+                                alignItems: 'flex-start',
+                            }}
+                        >
+                            {/* Left: Design summary */}
+                            <Box display="flex" flexDirection="column" gap={2}>
+                                {designResult ? (
+                                    <>
+                                        <Box>
+                                            <Typography
+                                                variant="subtitle1"
+                                                sx={{ fontWeight: 600, mb: 0.5 }}
+                                            >
+                                                Load Summary
+                                            </Typography>
+                                            <Typography variant="body2">
+                                                Total lighting load:{' '}
+                                                <strong>{designResult.totalLightingLoadW} W</strong> ·
+                                                Total socket load:{' '}
+                                                <strong>{designResult.totalSocketLoadW} W</strong>
+                                            </Typography>
+                                            {designResult.circuits &&
+                                                designResult.circuits.length > 0 && (
+                                                    <Typography variant="body2">
+                                                        Main circuits:{' '}
+                                                        {designResult.circuits.map((c, idx) => (
+                                                            <span key={c.id}>
+                                                                {idx > 0 ? ' · ' : ''}
+                                                                {c.name} – {c.breaker_A} A
+                                                            </span>
+                                                        ))}
+                                                    </Typography>
+                                                )}
+                                        </Box>
+
+                                        {designResult.warnings &&
+                                            designResult.warnings.length > 0 && (
+                                                <Box>
+                                                    <Typography
+                                                        variant="subtitle1"
+                                                        sx={{ fontWeight: 600, mb: 0.5 }}
+                                                    >
+                                                        Warnings
+                                                    </Typography>
+                                                    {designResult.warnings.map((w, idx) => (
+                                                        <Typography
+                                                            key={idx}
+                                                            variant="body2"
+                                                            sx={{ color: 'warning.main' }}
+                                                        >
+                                                            • {w}
+                                                        </Typography>
+                                                    ))}
+                                                </Box>
+                                            )}
+
+                                        <Box>
+                                            <Typography
+                                                variant="subtitle1"
+                                                sx={{ fontWeight: 600, mb: 0.5 }}
+                                            >
+                                                Room-wise Fixtures & Sockets
+                                            </Typography>
+                                            <Box
+                                                component="table"
+                                                sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
+                                            >
+                                                <Box
+                                                    component="thead"
+                                                    sx={{ backgroundColor: '#f1f3f8' }}
+                                                >
+                                                    <Box
+                                                        component="tr"
+                                                        sx={{
+                                                            '& th': {
+                                                                padding: '6px 10px',
+                                                                fontSize: '0.8rem',
+                                                            },
+                                                        }}
+                                                    >
+                                                        <Box component="th" align="left">
+                                                            Room
+                                                        </Box>
+                                                        <Box component="th" align="left">
+                                                            Fixtures (12W)
+                                                        </Box>
+                                                        <Box component="th" align="left">
+                                                            Sockets
+                                                        </Box>
+                                                        <Box component="th" align="left">
+                                                            Lighting Load (W)
+                                                        </Box>
+                                                        <Box component="th" align="left">
+                                                            Socket Load (W)
+                                                        </Box>
+                                                    </Box>
+                                                </Box>
+                                                <Box component="tbody">
+                                                    {designResult.rooms.map((rd) => (
+                                                        <Box
+                                                            component="tr"
+                                                            key={rd.roomId}
+                                                            sx={{
+                                                                '& td': {
+                                                                    padding: '6px 10px',
+                                                                    fontSize: '0.85rem',
+                                                                },
+                                                                '&:nth-of-type(even)': {
+                                                                    backgroundColor: '#fafbff',
+                                                                },
+                                                            }}
+                                                        >
+                                                            <Box component="td">{rd.roomName}</Box>
+                                                            <Box component="td">{rd.fixtures}</Box>
+                                                            <Box component="td">{rd.sockets}</Box>
+                                                            <Box component="td">{rd.lightingLoadW}</Box>
+                                                            <Box component="td">{rd.socketLoadW}</Box>
+                                                        </Box>
+                                                    ))}
+                                                </Box>
+                                            </Box>
+                                        </Box>
+                                    </>
+                                ) : (
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ color: 'text.secondary' }}
+                                    >
+                                        Run “Generate Design” to view summary.
+                                    </Typography>
+                                )}
+                            </Box>
+
+                            {/* Right: AI Copilot + summary + optimise */}
+                            <Box
+                                sx={{
+                                    borderRadius: 2,
+                                    border: '1px solid #e0e0e0',
+                                    p: 2,
+                                    backgroundColor: '#fafbff',
+                                    minHeight: 260,
+                                }}
+                            >
+                                <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
+                                    Design Copilot (AI)
+                                </Typography>
+
+                                <Box
+                                    sx={{
+                                        maxHeight: 160,
+                                        overflowY: 'auto',
+                                        mb: 1,
+                                        pr: 1,
+                                        borderRadius: 1,
+                                        border: '1px solid #e0e0e0',
+                                        p: 1,
+                                        backgroundColor: '#fff',
+                                    }}
+                                >
+                                    {aiMessages.length === 0 ? (
+                                        <Typography
+                                            variant="body2"
+                                            sx={{ color: 'text.secondary' }}
+                                        >
+                                            Ask questions like:
+                                            <br />
+                                            • “Is this design safe for a 2BHK in Mumbai?”
+                                            <br />
+                                            • “Can I reduce the number of circuits?”
+                                            <br />
+                                            • “Explain why you chose this wire size.”
+                                        </Typography>
+                                    ) : (
+                                        aiMessages.map((m, idx) => (
+                                            <Box
+                                                key={idx}
+                                                sx={{
+                                                    mb: 0.5,
+                                                    textAlign:
+                                                        m.role === 'user' ? 'right' : 'left',
+                                                }}
+                                            >
+                                                <Box
+                                                    sx={{
+                                                        display: 'inline-block',
+                                                        px: 1,
+                                                        py: 0.5,
+                                                        borderRadius: 1.5,
+                                                        backgroundColor:
+                                                            m.role === 'user' ? '#e3f2fd' : '#f5f5f5',
+                                                        fontSize: '0.85rem',
+                                                    }}
+                                                >
+                                                    {m.text}
+                                                </Box>
+                                            </Box>
+                                        ))
+                                    )}
+                                </Box>
+
+                                <TextField
+                                    size="small"
+                                    multiline
+                                    minRows={2}
+                                    maxRows={4}
+                                    placeholder={
+                                        designResult
+                                            ? 'Type your question about this design…'
+                                            : 'Generate a design first, then ask AI.'
+                                    }
+                                    value={aiInput}
+                                    onChange={(e) => setAiInput(e.target.value)}
+                                    disabled={!designResult || aiLoading}
+                                />
+                                <Box
+                                    sx={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        mt: 1,
+                                        gap: 1,
+                                        flexWrap: 'wrap',
+                                    }}
+                                >
+                                    <Typography
+                                        variant="caption"
+                                        sx={{ color: 'text.secondary' }}
+                                    >
+                                        AI uses your project data, circuits, compliance & BOM.
+                                    </Typography>
+                                    <Box display="flex" gap={1} flexWrap="wrap">
+                                        <Button
+                                            size="small"
+                                            variant="contained"
+                                            onClick={handleAiAsk}
+                                            disabled={
+                                                !designResult || aiLoading || !aiInput.trim()
+                                            }
+                                            sx={{ borderRadius: 2, textTransform: 'none' }}
+                                        >
+                                            {aiLoading ? 'Thinking…' : 'Ask AI'}
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            variant="outlined"
+                                            onClick={handleGenerateClientSummary}
+                                            disabled={!designResult || clientSummaryLoading}
+                                            sx={{ borderRadius: 2, textTransform: 'none' }}
+                                        >
+                                            {clientSummaryLoading
+                                                ? 'Creating…'
+                                                : 'Client Summary'}
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            variant="outlined"
+                                            onClick={handleOptimiseDesign}
+                                            disabled={!designResult || optLoading}
+                                            sx={{ borderRadius: 2, textTransform: 'none' }}
+                                        >
+                                            {optLoading ? 'Optimising…' : 'Optimise Design'}
+                                        </Button>
+                                    </Box>
+                                </Box>
+
+                                {aiError && (
+                                    <Typography
+                                        variant="caption"
+                                        sx={{ color: 'error.main', mt: 0.5 }}
+                                    >
+                                        {aiError}
+                                    </Typography>
+                                )}
+
+                                {(optText || optError) && (
+                                    <Box
+                                        sx={{
+                                            mt: 1.5,
+                                            borderRadius: 1.5,
+                                            border: '1px dashed #c4c4c4',
+                                            p: 1,
+                                            backgroundColor: '#ffffff',
+                                        }}
+                                    >
+                                        <Typography
+                                            variant="subtitle2"
+                                            sx={{ fontWeight: 600, mb: 0.5 }}
+                                        >
+                                            Optimisation Suggestions
+                                        </Typography>
+                                        {optError ? (
+                                            <Typography
+                                                variant="body2"
+                                                sx={{ color: 'error.main' }}
+                                            >
+                                                {optError}
+                                            </Typography>
+                                        ) : (
+                                            <Typography
+                                                variant="body2"
+                                                sx={{ whiteSpace: 'pre-line', fontSize: '0.85rem' }}
+                                            >
+                                                {optText}
+                                            </Typography>
+                                        )}
+                                    </Box>
+                                )}
+                            </Box>
+                        </Box>
+                    )}
+
+                    {/* Tab 1: Circuits */}
+                    {tabIndex === 1 && (
+                        <Box mt={1}>
+                            {designResult && designResult.circuits.length > 0 ? (
+                                <Box>
+                                    <Typography
+                                        variant="subtitle1"
+                                        sx={{ fontWeight: 600, mb: 0.5 }}
+                                    >
+                                        Circuit Summary
+                                    </Typography>
+                                    <Box
+                                        component="table"
+                                        sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
+                                    >
+                                        <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
+                                            <Box
+                                                component="tr"
+                                                sx={{
+                                                    '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                                }}
+                                            >
+                                                <Box component="th" align="left">
+                                                    Circuit
+                                                </Box>
+                                                <Box component="th" align="left">
+                                                    Type
+                                                </Box>
+                                                <Box component="th" align="left">
+                                                    Load (W)
+                                                </Box>
+                                                <Box component="th" align="left">
+                                                    Breaker (A)
+                                                </Box>
+                                                <Box component="th" align="left">
+                                                    Suggested Wire Size
+                                                </Box>
+                                            </Box>
+                                        </Box>
+                                        <Box component="tbody">
+                                            {designResult.circuits.map((c) => (
+                                                <Box
+                                                    component="tr"
+                                                    key={c.id}
+                                                    sx={{
+                                                        '& td': {
+                                                            padding: '6px 10px',
+                                                            fontSize: '0.85rem',
+                                                        },
+                                                        '&:nth-of-type(even)': {
+                                                            backgroundColor: '#fafbff',
+                                                        },
+                                                    }}
+                                                >
+                                                    <Box component="td">{c.name}</Box>
+                                                    <Box component="td">
+                                                        {circuitTypeLabel(c.id, c.name)}
+                                                    </Box>
+                                                    <Box component="td">{Math.round(c.load_W)}</Box>
+                                                    <Box component="td">{c.breaker_A}</Box>
+                                                    <Box component="td">
+                                                        {wireSizeForBreaker(c.breaker_A)}
+                                                    </Box>
+                                                </Box>
+                                            ))}
+                                        </Box>
+                                    </Box>
+                                </Box>
+                            ) : (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    Run “Generate Design” to view circuit details.
+                                </Typography>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 2: BOM */}
+                    {tabIndex === 2 && (
+                        <Box mt={1}>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{ fontWeight: 600, mb: 0.5 }}
+                            >
+                                Bill of Materials (Prototype)
+                            </Typography>
+                            <Typography
+                                variant="body2"
+                                sx={{ color: 'text.secondary', mb: 1 }}
+                            >
+                                Quantities are based on current layout and design. Wire lengths
+                                are approximate (prototype) and should be refined during detailed
+                                design.
+                            </Typography>
+
+                            {bom.length === 0 ? (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    Add layout elements and run “Generate Design” to see BOM.
+                                </Typography>
+                            ) : (
+                                <Box
+                                    component="table"
+                                    sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
+                                >
+                                    <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
+                                        <Box
+                                            component="tr"
+                                            sx={{
+                                                '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                            }}
+                                        >
+                                            <Box component="th" align="left">
+                                                Category
+                                            </Box>
+                                            <Box component="th" align="left">
+                                                Item
+                                            </Box>
+                                            <Box component="th" align="right">
+                                                Qty
+                                            </Box>
+                                            <Box component="th" align="left">
+                                                Unit
+                                            </Box>
+                                            <Box component="th" align="left">
+                                                Notes
+                                            </Box>
+                                        </Box>
+                                    </Box>
+                                    <Box component="tbody">
+                                        {bom.map((row, idx) => (
+                                            <Box
+                                                component="tr"
+                                                key={idx}
+                                                sx={{
+                                                    '& td': {
+                                                        padding: '6px 10px',
+                                                        fontSize: '0.85rem',
+                                                    },
+                                                    '&:nth-of-type(even)': {
+                                                        backgroundColor: '#fafbff',
+                                                    },
+                                                }}
+                                            >
+                                                <Box component="td">{row.category}</Box>
+                                                <Box component="td">{row.item}</Box>
+                                                <Box component="td" align="right">
+                                                    {row.qty}
+                                                </Box>
+                                                <Box component="td">{row.unit}</Box>
+                                                <Box component="td">
+                                                    {row.notes || (
+                                                        <span style={{ color: '#999' }}>—</span>
+                                                    )}
+                                                </Box>
+                                            </Box>
+                                        ))}
+                                    </Box>
+                                </Box>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 3: Compliance */}
+                    {tabIndex === 3 && (
+                        <Box mt={1}>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{ fontWeight: 600, mb: 0.5 }}
+                            >
+                                Compliance & Safety Report
+                            </Typography>
+                            <Typography variant="body2" sx={{ mb: 0.5 }}>
+                                Score: <strong>{complianceReport.score}%</strong>
+                            </Typography>
+                            <Typography
+                                variant="body2"
+                                sx={{ color: 'text.secondary', mb: 1 }}
+                            >
+                                Summary: {complianceReport.summary.totalRooms} rooms —{' '}
+                                {complianceReport.summary.roomsWithIssues} rooms with issues.
+                            </Typography>
+
+                            {complianceReport.findings.length === 0 ? (
+                                <Typography
+                                    variant="body2"
+                                    sx={{ color: 'text.secondary' }}
+                                >
+                                    No issues found.
+                                </Typography>
+                            ) : (
+                                <>
+                                    {complianceReport.findings.slice(0, 12).map((f) => (
+                                        <Box
+                                            key={f.id}
+                                            sx={{
+                                                mb: 0.5,
+                                                display: 'flex',
+                                                alignItems: 'flex-start',
+                                                gap: 1,
+                                            }}
+                                        >
+                                            <Typography
+                                                variant="body2"
+                                                sx={{
+                                                    flexGrow: 1,
+                                                    color:
+                                                        f.level === 'critical'
+                                                            ? 'error.main'
+                                                            : f.level === 'warning'
+                                                                ? 'warning.main'
+                                                                : 'text.secondary',
+                                                }}
+                                            >
+                                                {f.level === 'critical'
+                                                    ? '❗'
+                                                    : f.level === 'warning'
+                                                        ? '⚠️'
+                                                        : 'ℹ️'}{' '}
+                                                {f.message}
+                                                {f.suggestion && (
+                                                    <strong> — {f.suggestion}</strong>
+                                                )}
+                                            </Typography>
+                                            <Button
+                                                size="small"
+                                                variant="text"
+                                                sx={{ textTransform: 'none', minWidth: 0, p: 0 }}
+                                                onClick={() => handleExplainRule(f)}
+                                            >
+                                                Explain
+                                            </Button>
+                                        </Box>
+                                    ))}
+                                    {complianceReport.findings.length > 12 && (
+                                        <Typography
+                                            variant="body2"
+                                            sx={{ color: 'text.secondary', mt: 1 }}
+                                        >
+                                            Showing first 12 findings. Check console for full report.
+                                        </Typography>
+                                    )}
+
+                                    {(ruleExplainLoading ||
+                                        ruleExplainText ||
+                                        ruleExplainError) && (
+                                            <Box
+                                                mt={2}
+                                                sx={{
+                                                    borderRadius: 2,
+                                                    border: '1px solid #e0e0e0',
+                                                    p: 2,
+                                                    backgroundColor: '#fafbff',
+                                                }}
+                                            >
+                                                <Typography
+                                                    variant="subtitle1"
+                                                    sx={{ fontWeight: 600, mb: 0.5 }}
+                                                >
+                                                    Rule Explanation
+                                                </Typography>
+                                                {ruleExplainLoading ? (
+                                                    <Typography variant="body2">
+                                                        Explaining rule
+                                                        {ruleExplainForId ? ` (${ruleExplainForId})` : ''}…
+                                                    </Typography>
+                                                ) : ruleExplainError ? (
+                                                    <Typography
+                                                        variant="body2"
+                                                        sx={{ color: 'error.main' }}
+                                                    >
+                                                        {ruleExplainError}
+                                                    </Typography>
+                                                ) : (
+                                                    <Typography
+                                                        variant="body2"
+                                                        sx={{ whiteSpace: 'pre-line' }}
+                                                    >
+                                                        {ruleExplainText}
+                                                    </Typography>
+                                                )}
+                                            </Box>
+                                        )}
+                                </>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 4: Layout */}
+                    {tabIndex === 4 && (
+                        <Box mt={1}>
+                            {rooms.length === 0 ? (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    Add at least one room above to start designing the layout.
+                                </Typography>
+                            ) : (
+                                <Box
+                                    sx={{
+                                        display: 'grid',
+                                        gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+                                        gap: 2,
+                                        alignItems: 'flex-start',
+                                    }}
+                                >
+                                    <RoomWiringPreview
+                                        rooms={rooms.map((r) => ({
+                                            id: r.id,
+                                            name: r.name,
+                                            length_m: Number(r.length_m),
+                                            width_m: Number(r.width_m),
+                                        }))}
+                                        layouts={layoutsState}
+                                    />
+
+                                    <RoomLayoutEditor
+                                        rooms={rooms.map((r) => ({
+                                            id: r.id,
+                                            name: r.name,
+                                            length_m: Number(r.length_m),
+                                            width_m: Number(r.width_m),
+                                        }))}
+                                        layouts={layoutsState}
+                                        onChange={(roomId, elements) =>
+                                            setLayoutsState((prev) => ({
+                                                ...prev,
+                                                [roomId]: elements as unknown as CE_RoomElement[],
+                                            }))
+                                        }
+                                    />
+                                </Box>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 5: Pricing / Cost */}
+                    {tabIndex === 5 && (
+                        <Box mt={1}>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{ fontWeight: 600, mb: 0.5 }}
+                            >
+                                Pricing / Cost Estimate (Prototype)
+                            </Typography>
+                            <Typography
+                                variant="body2"
+                                sx={{ color: 'text.secondary', mb: 1 }}
+                            >
+                                Rough material cost based on a simple price list for Mumbai.
+                                Labour, taxes and brand / quality variations are not included.
+                            </Typography>
+
+                            {pricedBom.rows.length === 0 ? (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    Add layout elements and run “Generate Design” to see BOM
+                                    before viewing pricing.
+                                </Typography>
+                            ) : (
+                                <>
+                                    <Box
+                                        component="table"
+                                        sx={{ width: '100%', borderSpacing: 0, mt: 0.5 }}
+                                    >
+                                        <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
+                                            <Box
+                                                component="tr"
+                                                sx={{
+                                                    '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                                }}
+                                            >
+                                                <Box component="th" align="left">
+                                                    Category
+                                                </Box>
+                                                <Box component="th" align="left">
+                                                    Item
+                                                </Box>
+                                                <Box component="th" align="right">
+                                                    Qty
+                                                </Box>
+                                                <Box component="th" align="right">
+                                                    Unit Price (₹)
+                                                </Box>
+                                                <Box component="th" align="right">
+                                                    Line Total (₹)
+                                                </Box>
+                                            </Box>
+                                        </Box>
+                                        <Box component="tbody">
+                                            {pricedBom.rows.map((row, idx) => (
+                                                <Box
+                                                    component="tr"
+                                                    key={idx}
+                                                    sx={{
+                                                        '& td': {
+                                                            padding: '6px 10px',
+                                                            fontSize: '0.85rem',
+                                                        },
+                                                        '&:nth-of-type(even)': {
+                                                            backgroundColor: '#fafbff',
+                                                        },
+                                                    }}
+                                                >
+                                                    <Box component="td">{row.category}</Box>
+                                                    <Box component="td">{row.item}</Box>
+                                                    <Box component="td" align="right">
+                                                        {row.qty}
+                                                    </Box>
+                                                    <Box component="td" align="right">
+                                                        {row.unitPrice != null
+                                                            ? row.unitPrice.toLocaleString('en-IN')
+                                                            : '–'}
+                                                    </Box>
+                                                    <Box component="td" align="right">
+                                                        {row.lineTotal != null
+                                                            ? row.lineTotal.toLocaleString('en-IN')
+                                                            : '–'}
+                                                    </Box>
+                                                </Box>
+                                            ))}
+                                        </Box>
+                                    </Box>
+
+                                    <Box
+                                        sx={{
+                                            mt: 1.5,
+                                            display: 'flex',
+                                            justifyContent: 'flex-end',
+                                        }}
+                                    >
+                                        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                                            Estimated material total:{' '}
+                                            {pricedBom.total > 0
+                                                ? `₹ ${pricedBom.total.toLocaleString('en-IN')}`
+                                                : 'N/A'}
+                                        </Typography>
+                                    </Box>
+                                </>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 6: AI Suggestions (layout-aware) */}
+                    {tabIndex === 6 && (
+                        <Box mt={1}>
+                            <Typography
+                                variant="subtitle1"
+                                sx={{ fontWeight: 600, mb: 1 }}
+                            >
+                                AI Layout Suggestions
+                            </Typography>
+                            <Typography
+                                variant="body2"
+                                sx={{ color: 'text.secondary', mb: 1 }}
+                            >
+                                The AI will review your room definitions, grid layout (lights,
+                                sockets, fans, appliances) and basic design data for this
+                                project, then suggest improvements that are practical for
+                                electricians and clients in Mumbai / India.
+                            </Typography>
+
+                            <Box
+                                sx={{
+                                    display: 'flex',
+                                    gap: 1,
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    mb: 1,
+                                }}
+                            >
+                                <Button
+                                    variant="contained"
+                                    onClick={handleLayoutReview}
+                                    disabled={layoutAiLoading || rooms.length === 0}
+                                    sx={{ borderRadius: 2, textTransform: 'none' }}
+                                >
+                                    {layoutAiLoading
+                                        ? 'Reviewing Layout…'
+                                        : 'Run AI Layout Review'}
+                                </Button>
+                                <Typography
+                                    variant="caption"
+                                    sx={{ color: 'text.secondary' }}
+                                >
+                                    Tip: for best results, place a few key fixtures in the layout
+                                    (lights, sockets, AC, geyser, work areas) before running.
+                                </Typography>
+                            </Box>
+
+                            {layoutAiError && (
+                                <Typography
+                                    variant="body2"
+                                    sx={{ color: 'error.main', mb: 1 }}
+                                >
+                                    {layoutAiError}
+                                </Typography>
+                            )}
+
+                            {layoutAiLoading && !layoutAiText && (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    AI is analysing your layout and design…
+                                </Typography>
+                            )}
+
+                            {layoutAiText && (
+                                <Box
+                                    sx={{
+                                        mt: 1,
+                                        borderRadius: 2,
+                                        border: '1px solid #e0e0e0',
+                                        p: 2,
+                                        backgroundColor: '#fafbff',
+                                    }}
+                                >
+                                    <Typography
+                                        variant="subtitle2"
+                                        sx={{ fontWeight: 600, mb: 0.5 }}
+                                    >
+                                        Suggestions
+                                    </Typography>
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ whiteSpace: 'pre-line', fontSize: '0.9rem' }}
+                                    >
+                                        {layoutAiText}
+                                    </Typography>
+                                </Box>
+                            )}
+
+                            {!layoutAiLoading && !layoutAiText && !layoutAiError && (
+                                <Typography
+                                    variant="body2"
+                                    sx={{ color: 'text.secondary', mt: 1 }}
+                                >
+                                    No AI review has been run yet. Click “Run AI Layout Review” to
+                                    generate suggestions.
+                                </Typography>
+                            )}
+                        </Box>
+                    )}
+                </CardContent>
+            </Card>
+
+            {/* Client Summary Modal */}
+            {clientSummaryOpen && (
+                <Box
+                    sx={{
+                        position: 'fixed',
+                        top: 0,
+                        left: 0,
+                        width: '100vw',
+                        height: '100vh',
+                        bgcolor: 'rgba(0,0,0,0.35)',
+                        display: 'flex',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        zIndex: 2000,
+                        p: 2,
+                    }}
+                    onClick={() => setClientSummaryOpen(false)}
+                >
+                    <Card
+                        sx={{ maxWidth: 600, width: '100%', maxHeight: '80vh', p: 2 }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
+                            Client-Friendly Summary
+                        </Typography>
+                        {clientSummaryLoading ? (
+                            <Typography>Generating summary…</Typography>
+                        ) : clientSummaryError ? (
+                            <Typography color="error">{clientSummaryError}</Typography>
+                        ) : (
+                            <Typography sx={{ whiteSpace: 'pre-line' }}>
+                                {clientSummaryText}
+                            </Typography>
+                        )}
+                        <Box mt={2} display="flex" justifyContent="flex-end">
+                            <Button
+                                variant="contained"
+                                onClick={() => setClientSummaryOpen(false)}
+                            >
+                                Close
+                            </Button>
+                        </Box>
+                    </Card>
+                </Box>
+            )}
         </Box>
-      )}
-    </Box>
-  );
+    );
 }

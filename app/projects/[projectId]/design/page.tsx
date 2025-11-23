@@ -122,6 +122,7 @@ export default function ProjectDesignPage() {
 
     const projectId = useMemo(() => {
         if (!params) return undefined;
+        // Most likely case: [projectId]
         // @ts-ignore
         if (params.projectId) return params.projectId as string;
         const values = Object.values(params);
@@ -136,18 +137,24 @@ export default function ProjectDesignPage() {
     const [designLoading, setDesignLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    // Layouts (grid elements) in memory, synced to Supabase
     const [layoutsState, setLayoutsState] = useState<
         Record<string, CE_RoomElement[]>
     >({});
+    const [savingLayout, setSavingLayout] = useState(false);
+    const [layoutSaveMessage, setLayoutSaveMessage] = useState<string | null>(
+        null
+    );
 
     // Tabs:
     // 0 = Design Summary
     // 1 = Circuits
     // 2 = BOM
     // 3 = Compliance
-    // 4 = Layout
-    // 5 = Pricing / Cost
-    // 6 = AI Suggestions (new)
+    // 4 = Layout (editor + save)
+    // 5 = Wiring (preview only)
+    // 6 = Pricing / Cost
+    // 7 = AI Suggestions
     const [tabIndex, setTabIndex] = useState(0);
 
     const [roomForm, setRoomForm] = useState<RoomFormState>({
@@ -183,10 +190,48 @@ export default function ProjectDesignPage() {
     const [optText, setOptText] = useState('');
     const [optError, setOptError] = useState<string | null>(null);
 
-    // AI layout review (new tab)
+    // AI layout review (layout-aware, AI Suggestions tab)
     const [layoutAiLoading, setLayoutAiLoading] = useState(false);
     const [layoutAiText, setLayoutAiText] = useState('');
     const [layoutAiError, setLayoutAiError] = useState<string | null>(null);
+
+    // ------------- Load layouts from Supabase -------------
+
+    const loadLayoutsForRooms = async (roomsList: Room[]) => {
+        if (!roomsList || roomsList.length === 0) {
+            setLayoutsState({});
+            return;
+        }
+
+        try {
+            const roomIds = roomsList.map((r) => r.id);
+            const { data, error } = await supabase
+                .from('room_elements')
+                .select('*')
+                .in('room_id', roomIds);
+
+            if (error) {
+                console.error('Supabase room_elements fetch error:', error);
+                return;
+            }
+
+            const grouped: Record<string, CE_RoomElement[]> = {};
+            (data || []).forEach((row: any) => {
+                const roomId = row.room_id as string;
+                if (!grouped[roomId]) grouped[roomId] = [];
+                grouped[roomId].push({
+                    type: row.type,
+                    x: row.x,
+                    y: row.y,
+                    meta: row.meta || undefined,
+                } as CE_RoomElement);
+            });
+
+            setLayoutsState(grouped);
+        } catch (err) {
+            console.error('Unexpected error loading layouts:', err);
+        }
+    };
 
     // ------------- Load project + rooms -------------
 
@@ -222,11 +267,11 @@ export default function ProjectDesignPage() {
 
             if (roomsError) {
                 console.error('Supabase rooms fetch error:', roomsError);
-                setError(
-                    (prev) => prev || roomsError.message || 'Failed to load rooms'
-                );
+                setError((prev) => prev || roomsError.message || 'Failed to load rooms');
             } else {
-                setRooms((roomsData || []) as Room[]);
+                const loadedRooms = (roomsData || []) as Room[];
+                setRooms(loadedRooms);
+                await loadLayoutsForRooms(loadedRooms);
             }
         } catch (err: any) {
             console.error('Unexpected error loading project:', err);
@@ -283,7 +328,8 @@ export default function ProjectDesignPage() {
                 throw new Error(error.message || 'Failed to add room');
             }
 
-            setRooms((prev) => [...prev, data as Room]);
+            const newRoom = data as Room;
+            setRooms((prev) => [...prev, newRoom]);
             setRoomForm({
                 name: '',
                 usage: 'living',
@@ -292,6 +338,7 @@ export default function ProjectDesignPage() {
                 width_m: '',
             });
 
+            // Reset design + AI state (rooms changed)
             setDesignResult(null);
             setAiMessages([]);
             setOptText('');
@@ -303,6 +350,119 @@ export default function ProjectDesignPage() {
             setError(err.message || 'Failed to add room');
         } finally {
             setSavingRoom(false);
+        }
+    };
+
+    // ------------- Delete Room -------------
+
+    const handleDeleteRoom = async (roomId: string) => {
+        if (!projectId) {
+            setError('Cannot delete room: project ID not found.');
+            return;
+        }
+
+        const room = rooms.find((r) => r.id === roomId);
+        const message = room
+            ? `Delete room "${room.name}" and its saved layout?`
+            : 'Delete this room and its saved layout?';
+
+        if (typeof window !== 'undefined') {
+            const ok = window.confirm(message);
+            if (!ok) return;
+        }
+
+        try {
+            setLoading(true);
+            setError(null);
+
+            const { error: elementsError } = await supabase
+                .from('room_elements')
+                .delete()
+                .eq('room_id', roomId);
+
+            if (elementsError) {
+                console.error('Supabase delete room_elements error:', elementsError);
+                throw new Error(elementsError.message || 'Failed to delete room layout.');
+            }
+
+            const { error: roomError } = await supabase
+                .from('rooms')
+                .delete()
+                .eq('id', roomId);
+
+            if (roomError) {
+                console.error('Supabase delete room error:', roomError);
+                throw new Error(roomError.message || 'Failed to delete room.');
+            }
+
+            setRooms((prev) => prev.filter((r) => r.id !== roomId));
+            setLayoutsState((prev) => {
+                const copy = { ...prev };
+                delete copy[roomId];
+                return copy;
+            });
+
+            setDesignResult(null);
+        } catch (err: any) {
+            console.error(err);
+            setError(err.message || 'Failed to delete room.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // ------------- Save Layouts to Supabase -------------
+
+    const handleSaveLayoutsToDb = async () => {
+        if (!rooms || rooms.length === 0) return;
+
+        try {
+            setSavingLayout(true);
+            setLayoutSaveMessage(null);
+
+            const allRoomIds = rooms.map((r) => r.id);
+
+            const rowsToInsert: any[] = [];
+            for (const room of rooms) {
+                const elems = (layoutsState[room.id] || []) as CE_RoomElement[];
+                for (const el of elems) {
+                    rowsToInsert.push({
+                        room_id: room.id,
+                        type: el.type,
+                        x: el.x,
+                        y: el.y,
+                        meta: el.meta ?? null,
+                    });
+                }
+            }
+
+            const { error: delError } = await supabase
+                .from('room_elements')
+                .delete()
+                .in('room_id', allRoomIds);
+
+            if (delError) {
+                console.error('Supabase delete room_elements error:', delError);
+                throw new Error(delError.message || 'Failed to clear old layout elements.');
+            }
+
+            if (rowsToInsert.length > 0) {
+                const { error: insError } = await supabase
+                    .from('room_elements')
+                    .insert(rowsToInsert);
+
+                if (insError) {
+                    console.error('Supabase insert room_elements error:', insError);
+                    throw new Error(insError.message || 'Failed to save layout.');
+                }
+            }
+
+            setLayoutSaveMessage('Layout saved to project.');
+        } catch (err: any) {
+            console.error(err);
+            setLayoutSaveMessage(err.message || 'Error saving layout.');
+        } finally {
+            setSavingLayout(false);
         }
     };
 
@@ -468,8 +628,7 @@ export default function ProjectDesignPage() {
         addRow('Fixtures & Fittings', 'Switch points', switches, 'nos');
 
         const dbQty =
-            dbSymbols ||
-            (designResult && designResult.circuits.length > 0 ? 1 : 0);
+            dbSymbols || (designResult && designResult.circuits.length > 0 ? 1 : 0);
         addRow('Protection Devices', 'Distribution board (DB)', dbQty, 'nos');
 
         if (designResult && designResult.circuits.length > 0) {
@@ -504,10 +663,7 @@ export default function ProjectDesignPage() {
             return { ...row, unitPrice, lineTotal };
         });
 
-        const total = rows.reduce(
-            (sum, row) => sum + (row.lineTotal ?? 0),
-            0
-        );
+        const total = rows.reduce((sum, row) => sum + (row.lineTotal ?? 0), 0);
 
         return { rows, total };
     }, [bom]);
@@ -691,12 +847,12 @@ export default function ProjectDesignPage() {
         }
     };
 
-    // ------------- AI Layout Review (new) -------------
+    // ------------- AI Layout Review (AI Suggestions tab) -------------
 
     const handleLayoutReview = async () => {
         if (!project || rooms.length === 0) {
             setLayoutAiError('Define rooms first.');
-            setTabIndex(6);
+            setTabIndex(7);
             return;
         }
 
@@ -708,14 +864,14 @@ export default function ProjectDesignPage() {
             setLayoutAiError(
                 'Add some elements in the layout or generate a design before asking AI.'
             );
-            setTabIndex(6);
+            setTabIndex(7);
             return;
         }
 
         setLayoutAiError(null);
         setLayoutAiText('');
         setLayoutAiLoading(true);
-        setTabIndex(6);
+        setTabIndex(7);
 
         try {
             const roomInputs: RoomInput[] = rooms.map((r) => ({
@@ -928,6 +1084,9 @@ export default function ProjectDesignPage() {
                                         <Box component="th" align="left">
                                             Size (m)
                                         </Box>
+                                        <Box component="th" align="left">
+                                            Actions
+                                        </Box>
                                     </Box>
                                 </Box>
                                 <Box component="tbody">
@@ -948,6 +1107,21 @@ export default function ProjectDesignPage() {
                                             <Box component="td">
                                                 {Number(r.length_m).toFixed(1)} ×{' '}
                                                 {Number(r.width_m).toFixed(1)}
+                                            </Box>
+                                            <Box component="td">
+                                                <Button
+                                                    size="small"
+                                                    variant="text"
+                                                    color="error"
+                                                    sx={{
+                                                        textTransform: 'none',
+                                                        fontSize: '0.75rem',
+                                                        p: 0,
+                                                    }}
+                                                    onClick={() => handleDeleteRoom(r.id)}
+                                                >
+                                                    Delete
+                                                </Button>
                                             </Box>
                                         </Box>
                                     ))}
@@ -992,9 +1166,7 @@ export default function ProjectDesignPage() {
                             <Button
                                 variant="outlined"
                                 disabled={!projectId || rooms.length === 0}
-                                onClick={() =>
-                                    router.push(`/projects/${projectId}/report`)
-                                }
+                                onClick={() => router.push(`/projects/${projectId}/report`)}
                                 sx={{ borderRadius: 2, textTransform: 'none' }}
                             >
                                 View Report / PDF
@@ -1003,7 +1175,10 @@ export default function ProjectDesignPage() {
                     </Box>
 
                     {rooms.length === 0 && (
-                        <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
+                        <Typography
+                            variant="body2"
+                            sx={{ color: 'text.secondary', mb: 2 }}
+                        >
                             Add a few rooms above, then generate a design.
                         </Typography>
                     )}
@@ -1020,6 +1195,7 @@ export default function ProjectDesignPage() {
                         <Tab label="BOM" />
                         <Tab label="Compliance" />
                         <Tab label="Layout" />
+                        <Tab label="Wiring" />
                         <Tab label="Pricing / Cost" />
                         <Tab label="AI Suggestions" />
                     </Tabs>
@@ -1209,8 +1385,7 @@ export default function ProjectDesignPage() {
                                                 key={idx}
                                                 sx={{
                                                     mb: 0.5,
-                                                    textAlign:
-                                                        m.role === 'user' ? 'right' : 'left',
+                                                    textAlign: m.role === 'user' ? 'right' : 'left',
                                                 }}
                                             >
                                                 <Box
@@ -1266,9 +1441,7 @@ export default function ProjectDesignPage() {
                                             size="small"
                                             variant="contained"
                                             onClick={handleAiAsk}
-                                            disabled={
-                                                !designResult || aiLoading || !aiInput.trim()
-                                            }
+                                            disabled={!designResult || aiLoading || !aiInput.trim()}
                                             sx={{ borderRadius: 2, textTransform: 'none' }}
                                         >
                                             {aiLoading ? 'Thinking…' : 'Ask AI'}
@@ -1280,9 +1453,7 @@ export default function ProjectDesignPage() {
                                             disabled={!designResult || clientSummaryLoading}
                                             sx={{ borderRadius: 2, textTransform: 'none' }}
                                         >
-                                            {clientSummaryLoading
-                                                ? 'Creating…'
-                                                : 'Client Summary'}
+                                            {clientSummaryLoading ? 'Creating…' : 'Client Summary'}
                                         </Button>
                                         <Button
                                             size="small"
@@ -1628,7 +1799,7 @@ export default function ProjectDesignPage() {
                         </Box>
                     )}
 
-                    {/* Tab 4: Layout */}
+                    {/* Tab 4: Layout (editor + save) */}
                     {tabIndex === 4 && (
                         <Box mt={1}>
                             {rooms.length === 0 ? (
@@ -1636,23 +1807,51 @@ export default function ProjectDesignPage() {
                                     Add at least one room above to start designing the layout.
                                 </Typography>
                             ) : (
-                                <Box
-                                    sx={{
-                                        display: 'grid',
-                                        gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-                                        gap: 2,
-                                        alignItems: 'flex-start',
-                                    }}
-                                >
-                                    <RoomWiringPreview
-                                        rooms={rooms.map((r) => ({
-                                            id: r.id,
-                                            name: r.name,
-                                            length_m: Number(r.length_m),
-                                            width_m: Number(r.width_m),
-                                        }))}
-                                        layouts={layoutsState}
-                                    />
+                                <>
+                                    <Box
+                                        sx={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            mb: 1,
+                                            gap: 1,
+                                            flexWrap: 'wrap',
+                                        }}
+                                    >
+                                        <Typography
+                                            variant="subtitle1"
+                                            sx={{ fontWeight: 600 }}
+                                        >
+                                            Room Layout & Fixtures (Editor)
+                                        </Typography>
+                                        <Box display="flex" gap={1} flexWrap="wrap">
+                                            <Button
+                                                variant="contained"
+                                                onClick={handleSaveLayoutsToDb}
+                                                disabled={savingLayout || rooms.length === 0}
+                                                sx={{ borderRadius: 2, textTransform: 'none' }}
+                                            >
+                                                {savingLayout ? 'Saving…' : 'Save Layout to Project'}
+                                            </Button>
+                                        </Box>
+                                    </Box>
+
+                                    {layoutSaveMessage && (
+                                        <Typography
+                                            variant="caption"
+                                            sx={{
+                                                display: 'block',
+                                                mb: 1,
+                                                color: layoutSaveMessage
+                                                    .toLowerCase()
+                                                    .includes('error')
+                                                    ? 'error.main'
+                                                    : 'success.main',
+                                            }}
+                                        >
+                                            {layoutSaveMessage}
+                                        </Typography>
+                                    )}
 
                                     <RoomLayoutEditor
                                         rooms={rooms.map((r) => ({
@@ -1669,13 +1868,51 @@ export default function ProjectDesignPage() {
                                             }))
                                         }
                                     />
-                                </Box>
+                                </>
                             )}
                         </Box>
                     )}
 
-                    {/* Tab 5: Pricing / Cost */}
+                    {/* Tab 5: Wiring (preview only) */}
                     {tabIndex === 5 && (
+                        <Box mt={1}>
+                            {rooms.length === 0 ? (
+                                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                                    Add rooms and place some fixtures in the Layout tab to see the
+                                    wiring preview.
+                                </Typography>
+                            ) : (
+                                <>
+                                    <Typography
+                                        variant="subtitle1"
+                                        sx={{ fontWeight: 600, mb: 1 }}
+                                    >
+                                        Wiring Preview (Based on Layout)
+                                    </Typography>
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ color: 'text.secondary', mb: 1 }}
+                                    >
+                                        This is a conceptual representation of fixtures and sockets
+                                        per room, based on your current layout grid.
+                                    </Typography>
+
+                                    <RoomWiringPreview
+                                        rooms={rooms.map((r) => ({
+                                            id: r.id,
+                                            name: r.name,
+                                            length_m: Number(r.length_m),
+                                            width_m: Number(r.width_m),
+                                        }))}
+                                        layouts={layoutsState}
+                                    />
+                                </>
+                            )}
+                        </Box>
+                    )}
+
+                    {/* Tab 6: Pricing / Cost */}
+                    {tabIndex === 6 && (
                         <Box mt={1}>
                             <Typography
                                 variant="subtitle1"
@@ -1780,8 +2017,8 @@ export default function ProjectDesignPage() {
                         </Box>
                     )}
 
-                    {/* Tab 6: AI Suggestions (layout-aware) */}
-                    {tabIndex === 6 && (
+                    {/* Tab 7: AI Suggestions (layout-aware) */}
+                    {tabIndex === 7 && (
                         <Box mt={1}>
                             <Typography
                                 variant="subtitle1"

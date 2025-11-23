@@ -1,516 +1,440 @@
 // components/RoomLayoutEditor.tsx
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  Box,
-  Button,
-  Card,
-  CardContent,
-  MenuItem,
-  Select,
-  Typography,
+    Box,
+    Button,
+    Card,
+    CardContent,
+    MenuItem,
+    Select,
+    Typography,
 } from '@mui/material';
-import { supabase } from '@/lib/supabaseClient';
-
-type Room = {
-  id: string;
-  name: string;
-  length_m: number;
-  width_m: number;
-};
-
-// Base electrical element types the rest of the system understands
-type BaseElementType = 'light' | 'socket' | 'switch';
-
-// UI tool types: base + richer appliance/fan/breaker options
-type ToolType =
-  | BaseElementType
-  | 'fan'
-  | 'ac'
-  | 'geyser'
-  | 'appliance'
-  | 'mcb'
-  | 'db';
 
 export type RoomElement = {
-  type: BaseElementType; // underlying type for engine/compliance
-  x: number;
-  y: number;
-  meta?: Record<string, any>; // holds device details like { device: 'fan' }
+    type: 'light' | 'socket' | 'switch';
+    x: number; // grid column
+    y: number; // grid row
+    meta?: {
+        device?: string; // e.g. 'fan', 'ac', 'geyser', 'appliance', 'mcb', 'db', 'tube', 'exhaust', 'tv', 'router'
+        [key: string]: any;
+    };
+};
+
+type Room = {
+    id: string;
+    name: string;
+    length_m: number;
+    width_m: number;
 };
 
 type Props = {
-  rooms: Room[];
-  // optional externally-controlled layouts (if parent wants to feed initial state)
-  layouts?: Record<string, RoomElement[]>;
-  // callback whenever the elements for a room change: onChange(roomId, elements)
-  onChange?: (roomId: string, elements: RoomElement[]) => void;
+    rooms: Room[];
+    layouts: Record<string, RoomElement[]>;
+    onChange: (roomId: string, elements: RoomElement[]) => void;
 };
 
+// Grid settings (same as preview)
 const GRID_COLS = 10;
 const GRID_ROWS = 6;
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default function RoomLayoutEditor({
-  rooms,
-  layouts: externalLayouts = {},
-  onChange,
-}: Props) {
-  const [selectedRoomId, setSelectedRoomId] = useState<string | undefined>();
-  const [layouts, setLayouts] = useState<Record<string, RoomElement[]>>(
-    externalLayouts
-  );
-  const [selectedTool, setSelectedTool] = useState<ToolType>('light');
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+type ToolId =
+    | 'light'
+    | 'tube'
+    | 'fan'
+    | 'exhaust'
+    | 'socket6'
+    | 'socket16'
+    | 'ac'
+    | 'geyser'
+    | 'tv'
+    | 'router'
+    | 'switch'
+    | 'mcb'
+    | 'db'
+    | 'erase';
 
-  // toggle: if true, we persist layouts to Supabase (room_elements table)
-  const usePersistence = true; // you can wire this to env if you like
+type ToolConfig = {
+    id: ToolId;
+    label: string;
+    symbol: string;
+};
 
-  // keep internal layouts synced if parent passes external layouts later
-  useEffect(() => {
-    setLayouts((prev) => ({ ...prev, ...externalLayouts }));
-  }, [externalLayouts]);
+const TOOLS: ToolConfig[] = [
+    { id: 'light', label: 'Ceiling Light', symbol: '💡' },
+    { id: 'tube', label: 'Tube Light', symbol: '📏' },
+    { id: 'fan', label: 'Fan', symbol: '🌀' },
+    { id: 'exhaust', label: 'Exhaust', symbol: '🌪' },
+    { id: 'socket6', label: 'Socket 6A', symbol: '🔌' },
+    { id: 'socket16', label: 'Socket 16A', symbol: '🔌⚡' },
+    { id: 'ac', label: 'AC Point', symbol: '❄' },
+    { id: 'geyser', label: 'Geyser', symbol: '🚿' },
+    { id: 'tv', label: 'TV Point', symbol: '📺' },
+    { id: 'router', label: 'WiFi Router', symbol: '📡' },
+    { id: 'switch', label: 'Switch', symbol: 'SW' },
+    { id: 'mcb', label: 'MCB', symbol: 'MCB' },
+    { id: 'db', label: 'DB', symbol: 'DB' },
+    { id: 'erase', label: 'Erase', symbol: '⛔' },
+];
 
-  // ensure room selected when rooms change
-  useEffect(() => {
-    if (rooms.length === 0) {
-      setSelectedRoomId(undefined);
-      return;
-    }
-    if (selectedRoomId && rooms.some((r) => r.id === selectedRoomId)) return;
-    setSelectedRoomId(rooms[0].id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rooms]);
-
-  // elements for the currently selected room
-  const elements = useMemo(() => {
-    if (!selectedRoomId) return [];
-    return layouts[selectedRoomId] ?? [];
-  }, [layouts, selectedRoomId]);
-
-  // ---------- Guarded onChange notifier to avoid infinite loops ----------
-  const lastSentLayoutRef = useRef<Record<string, string>>({});
-
-  useEffect(() => {
-    if (!selectedRoomId) return;
-    if (!onChange) return;
-
-    const current = layouts[selectedRoomId] ?? [];
-    let currentStr: string;
-    try {
-      currentStr = JSON.stringify(current);
-    } catch {
-      currentStr = String(current);
-    }
-
-    if (lastSentLayoutRef.current[selectedRoomId] === currentStr) {
-      return;
-    }
-
-    lastSentLayoutRef.current[selectedRoomId] = currentStr;
-    try {
-      onChange(selectedRoomId, current);
-    } catch (err) {
-      console.error('onChange handler threw an error:', err);
-    }
-  }, [layouts, selectedRoomId, onChange]);
-  // ---------------------------------------------------------------------
-
-  // load from Supabase when selectedRoomId changes
-  useEffect(() => {
-    if (!selectedRoomId) return;
-    if (!usePersistence) return;
-
-    let cancelled = false;
-    (async () => {
-      setError(null);
-      setMessage(null);
-      setLoading(true);
-      try {
-        if (!UUID_RE.test(selectedRoomId)) {
-          throw new Error('Invalid room id');
-        }
-
-        const { data, error } = await supabase
-          .from('room_elements')
-          .select('*')
-          .eq('room_id', selectedRoomId);
-
-        if (error) {
-          throw new Error(error.message || 'Failed to load layout');
-        }
-
-        if (cancelled) return;
-
-        const mapped: RoomElement[] =
-          (data || []).map((row: any) => ({
-            type: row.type as BaseElementType,
-            x: Number(row.x),
-            y: Number(row.y),
-            meta: row.meta || undefined,
-          })) ?? [];
-
-        setLayouts((prev) => ({
-          ...prev,
-          [selectedRoomId]: mapped,
-        }));
-      } catch (err: any) {
-        if (!cancelled) setError(err.message || 'Failed to load layout');
-        console.error(err);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedRoomId, usePersistence]);
-
-  const updateRoomElements = (roomId: string, newElements: RoomElement[]) => {
-    setLayouts((prev) => {
-      const next = { ...prev, [roomId]: newElements };
-      return next;
-    });
-    // the guarded useEffect will call onChange if needed
-  };
-
-  const toolToElement = (
-    tool: ToolType
-  ): { type: BaseElementType; meta?: Record<string, any> } => {
+/**
+ * Convert the selected tool into a RoomElement to place at (col, row).
+ * We keep device strings aligned with BOM & wiring preview.
+ */
+function toolToElement(
+    tool: ToolId,
+    x: number,
+    y: number
+): RoomElement | null {
     switch (tool) {
-      case 'light':
-        return { type: 'light' };
-      case 'socket':
-        return { type: 'socket' };
-      case 'switch':
-        return { type: 'switch' };
-      case 'fan':
-        return { type: 'light', meta: { device: 'fan' } };
-      case 'ac':
-        return { type: 'socket', meta: { device: 'ac' } };
-      case 'geyser':
-        return { type: 'socket', meta: { device: 'geyser' } };
-      case 'appliance':
-        return { type: 'socket', meta: { device: 'appliance' } };
-      case 'mcb':
-        return { type: 'switch', meta: { device: 'mcb' } };
-      case 'db':
-        return { type: 'switch', meta: { device: 'db' } };
-      default:
-        return { type: 'socket' };
+        // LIGHT FAMILY
+        case 'light':
+            // Ceiling light – 💡 12W
+            return { type: 'light', x, y, meta: { device: undefined } };
+        case 'tube':
+            // Tube light – 📏 20W
+            return { type: 'light', x, y, meta: { device: 'tube' } };
+        case 'fan':
+            // Fan – 🌀 75W
+            return { type: 'light', x, y, meta: { device: 'fan' } };
+        case 'exhaust':
+            // Exhaust – 🌪 40W
+            return { type: 'light', x, y, meta: { device: 'exhaust' } };
+
+        // SOCKET FAMILY
+        case 'socket6':
+            // 6A socket – 🔌 100W (generic)
+            return { type: 'socket', x, y, meta: { device: undefined } };
+        case 'socket16':
+            // 16A / heavy – 🔌⚡ 2kW, reuse 'appliance' for heavy load
+            return { type: 'socket', x, y, meta: { device: 'appliance' } };
+        case 'ac':
+            // AC point – ❄ 1.5kW
+            return { type: 'socket', x, y, meta: { device: 'ac' } };
+        case 'geyser':
+            // Geyser – 🚿 2kW
+            return { type: 'socket', x, y, meta: { device: 'geyser' } };
+        case 'tv':
+            // TV point – 📺
+            return { type: 'socket', x, y, meta: { device: 'tv' } };
+        case 'router':
+            // WiFi router – 📡
+            return { type: 'socket', x, y, meta: { device: 'router' } };
+
+        // SWITCH / PROTECTION FAMILY
+        case 'switch':
+            return { type: 'switch', x, y, meta: { device: undefined } };
+        case 'mcb':
+            return { type: 'switch', x, y, meta: { device: 'mcb' } };
+        case 'db':
+            return { type: 'switch', x, y, meta: { device: 'db' } };
+
+        case 'erase':
+        default:
+            return null;
     }
-  };
+}
 
-  const handleCellClick = (x: number, y: number) => {
-    setMessage(null);
-    setError(null);
-    if (!selectedRoomId) return;
-
-    const cur = layouts[selectedRoomId] ?? [];
-    const idx = cur.findIndex((el) => el.x === x && el.y === y);
-    if (idx !== -1) {
-      const copy = [...cur];
-      copy.splice(idx, 1);
-      updateRoomElements(selectedRoomId, copy);
-    } else {
-      const { type, meta } = toolToElement(selectedTool);
-      updateRoomElements(selectedRoomId, [...cur, { type, x, y, meta }]);
-    }
-  };
-
-  const handleSave = async () => {
-    setMessage(null);
-    setError(null);
-    if (!selectedRoomId) {
-      setError('Select a room before saving layout.');
-      return;
-    }
-
-    const toSave = layouts[selectedRoomId] ?? [];
-
-    if (!usePersistence) {
-      setMessage('Layout saved for this session (in-memory).');
-      console.log('In-memory layout for', selectedRoomId, toSave);
-      return;
-    }
-
-    if (!UUID_RE.test(selectedRoomId)) {
-      setError('Invalid room id. Cannot save.');
-      return;
-    }
-
-    try {
-      setSaving(true);
-
-      // Simple strategy: delete existing elements for this room, then insert all
-      const { error: delError } = await supabase
-        .from('room_elements')
-        .delete()
-        .eq('room_id', selectedRoomId);
-
-      if (delError) {
-        throw new Error(delError.message || 'Failed to clear existing layout');
-      }
-
-      if (toSave.length > 0) {
-        const payload = toSave.map((e) => ({
-          room_id: selectedRoomId,
-          type: e.type,
-          x: Number(e.x),
-          y: Number(e.y),
-          meta: e.meta ?? {},
-        }));
-
-        const { error: insError } = await supabase
-          .from('room_elements')
-          .insert(payload);
-
-        if (insError) {
-          throw new Error(insError.message || 'Failed to save layout');
-        }
-      }
-
-      setMessage('Layout saved to database.');
-    } catch (err: any) {
-      setError(err.message || 'Failed to save layout');
-      console.error(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const renderCellContent = (x: number, y: number) => {
-    const el = (layouts[selectedRoomId ?? ''] || []).find(
-      (e) => e.x === x && e.y === y
-    );
-    if (!el) return null;
-
-    const device = el.meta?.device as
-      | 'fan'
-      | 'ac'
-      | 'geyser'
-      | 'appliance'
-      | 'mcb'
-      | 'db'
-      | undefined;
-
-    let label = '';
-    let bg = '';
+/**
+ * Map a RoomElement to emoji / text + background colour.
+ * This matches the wiring preview’s emoji scheme.
+ */
+function elementToVisual(
+    el?: RoomElement
+): { label: string; bg: string } {
+    if (!el) return { label: '', bg: 'transparent' };
+    const device = el.meta?.device as string | undefined;
 
     if (el.type === 'switch') {
-      if (device === 'mcb') {
-        label = 'MCB';
-        bg = '#ffab91'; // orange-ish
-      } else if (device === 'db') {
-        label = 'DB';
-        bg = '#b0bec5'; // grey
-      } else {
-        label = 'SW';
-        bg = '#c5e1a5';
-      }
-    } else if (el.type === 'light') {
-      if (device === 'fan') {
-        label = 'F';
-        bg = '#ffecb3';
-      } else {
-        label = 'L';
-        bg = '#ffe082';
-      }
-    } else {
-      // socket-based
-      if (device === 'ac') {
-        label = 'AC';
-        bg = '#b3e5fc';
-      } else if (device === 'geyser') {
-        label = 'G';
-        bg = '#b2dfdb';
-      } else if (device === 'appliance') {
-        label = 'AP';
-        bg = '#d1c4e9';
-      } else {
-        label = 'S';
-        bg = '#80deea';
-      }
+        if (device === 'mcb') return { label: 'MCB', bg: '#ffab91' };
+        if (device === 'db') return { label: 'DB', bg: '#b0bec5' };
+        return { label: 'SW', bg: '#c5e1a5' };
     }
 
-    return (
-      <Box
-        sx={{
-          width: 22,
-          height: 22,
-          borderRadius: '50%',
-          fontSize: '0.7rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: bg,
-          border: '1px solid rgba(0,0,0,0.2)',
-        }}
-      >
-        {label}
-      </Box>
+    if (el.type === 'light') {
+        if (device === 'fan') return { label: '🌀', bg: '#fff3e0' };
+        if (device === 'tube') return { label: '📏', bg: '#e3f2fd' };
+        if (device === 'exhaust') return { label: '🌪', bg: '#ede7f6' };
+        return { label: '💡', bg: '#fff9c4' }; // default ceiling light
+    }
+
+    if (el.type === 'socket') {
+        if (device === 'ac') return { label: '❄', bg: '#b3e5fc' };
+        if (device === 'geyser') return { label: '🚿', bg: '#b2dfdb' };
+        if (device === 'appliance') return { label: '🔌⚡', bg: '#ffe0b2' };
+        if (device === 'tv') return { label: '📺', bg: '#d1c4e9' };
+        if (device === 'router' || device === 'wifi')
+            return { label: '📡', bg: '#c5cae9' };
+        return { label: '🔌', bg: '#80deea' }; // generic 6A socket
+    }
+
+    return { label: '', bg: 'transparent' };
+}
+
+export default function RoomLayoutEditor({
+    rooms,
+    layouts,
+    onChange,
+}: Props) {
+    const [selectedRoomId, setSelectedRoomId] = useState<string | undefined>(
+        () => rooms[0]?.id
     );
-  };
+    const [selectedTool, setSelectedTool] = useState<ToolId>('light');
 
-  const toolButton = (label: string, tool: ToolType) => (
-    <Button
-      variant={selectedTool === tool ? 'contained' : 'outlined'}
-      size="small"
-      onClick={() => setSelectedTool(tool)}
-      sx={{ textTransform: 'none', borderRadius: 2 }}
-    >
-      {label}
-    </Button>
-  );
+    const effectiveRoomId = useMemo(() => {
+        if (!selectedRoomId && rooms.length > 0) return rooms[0].id;
+        if (selectedRoomId && rooms.some((r) => r.id === selectedRoomId)) {
+            return selectedRoomId;
+        }
+        return rooms[0]?.id;
+    }, [selectedRoomId, rooms]);
 
-  return (
-    <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
-      <CardContent>
-        <Box
-          display="flex"
-          justifyContent="space-between"
-          alignItems="center"
-          mb={2}
-        >
-          <Typography variant="h6" sx={{ fontWeight: 600 }}>
-            Room Layout (Prototype)
-          </Typography>
-        </Box>
+    const activeLayout: RoomElement[] = useMemo(() => {
+        if (!effectiveRoomId) return [];
+        return layouts[effectiveRoomId] || [];
+    }, [effectiveRoomId, layouts]);
 
-        {rooms.length === 0 ? (
-          <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-            Add at least one room above to start designing the layout.
-          </Typography>
-        ) : (
-          <>
-            <Box
-              display="flex"
-              alignItems="center"
-              gap={2}
-              mb={2}
-              flexWrap="wrap"
-            >
-              <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                Room:
-              </Typography>
+    const handleCellClick = (x: number, y: number) => {
+        if (!effectiveRoomId) return;
 
-              <Select
-                size="small"
-                value={selectedRoomId ?? ''}
-                onChange={(e) => setSelectedRoomId(e.target.value as string)}
-                sx={{ minWidth: 200 }}
-              >
-                {rooms.map((r) => (
-                  <MenuItem key={r.id} value={r.id}>
-                    {r.name}
-                  </MenuItem>
-                ))}
-              </Select>
+        // Remove anything already in this cell
+        const existingFiltered = activeLayout.filter(
+            (el) => el.x !== x || el.y !== y
+        );
 
-              <Box flexGrow={1} />
+        if (selectedTool === 'erase') {
+            onChange(effectiveRoomId, existingFiltered);
+            return;
+        }
 
-              <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                Tool:
-              </Typography>
+        const newEl = toolToElement(selectedTool, x, y);
+        if (!newEl) {
+            onChange(effectiveRoomId, existingFiltered);
+            return;
+        }
 
-              {toolButton('Light', 'light')}
-              {toolButton('Socket', 'socket')}
-              {toolButton('Switch', 'switch')}
-              {toolButton('Fan', 'fan')}
-              {toolButton('AC', 'ac')}
-              {toolButton('Geyser', 'geyser')}
-              {toolButton('Appliance', 'appliance')}
-              {toolButton('MCB', 'mcb')}
-              {toolButton('DB', 'db')}
+        onChange(effectiveRoomId, [...existingFiltered, newEl]);
+    };
 
-              <Button
-                variant="contained"
-                size="small"
-                onClick={handleSave}
-                disabled={saving || !selectedRoomId}
-                sx={{ borderRadius: 2, textTransform: 'none', ml: 2 }}
-              >
-                {saving ? 'Saving…' : 'Save Layout'}
-              </Button>
-            </Box>
+    const currentRoomName =
+        rooms.find((r) => r.id === effectiveRoomId)?.name ?? '—';
 
-            {loading ? (
-              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                Loading layout…
-              </Typography>
-            ) : (
-              <Box
-                sx={{
-                  borderRadius: 2,
-                  border: '1px solid #e0e0e0',
-                  backgroundColor: 'white',
-                  padding: 1.5,
-                  display: 'inline-block',
-                }}
-              >
+    return (
+        <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
+            <CardContent>
+                {/* Header */}
                 <Box
-                  sx={{
-                    display: 'grid',
-                    gridTemplateColumns: `repeat(${GRID_COLS}, 32px)`,
-                    gridTemplateRows: `repeat(${GRID_ROWS}, 32px)`,
-                    gap: 0.5,
-                  }}
+                    display="flex"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    mb={2}
+                    flexWrap="wrap"
+                    gap={1}
                 >
-                  {Array.from({ length: GRID_ROWS }).map((_, row) =>
-                    Array.from({ length: GRID_COLS }).map((_, col) => (
-                      <Box
-                        key={`${col}-${row}`}
-                        onClick={() => handleCellClick(col, row)}
-                        sx={{
-                          width: 32,
-                          height: 32,
-                          borderRadius: 0.75,
-                          border: '1px dashed #cfd8dc',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer',
-                          '&:hover': { backgroundColor: '#f3f6fb' },
-                        }}
-                      >
-                        {renderCellContent(col, row)}
-                      </Box>
-                    ))
-                  )}
+                    <Box>
+                        <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                            Room Layout Editor
+                        </Typography>
+                        <Typography
+                            variant="body2"
+                            sx={{ color: 'text.secondary' }}
+                        >
+                            Click on the grid to place fixtures and points. These layouts
+                            drive the wiring preview, BOM and AI suggestions.
+                        </Typography>
+                    </Box>
+
+                    <Box display="flex" alignItems="center" gap={1}>
+                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                            Room:
+                        </Typography>
+                        <Select
+                            size="small"
+                            value={effectiveRoomId ?? ''}
+                            onChange={(e) =>
+                                setSelectedRoomId(e.target.value as string)
+                            }
+                            sx={{ minWidth: 180 }}
+                        >
+                            {rooms.map((r) => (
+                                <MenuItem key={r.id} value={r.id}>
+                                    {r.name}
+                                </MenuItem>
+                            ))}
+                        </Select>
+                    </Box>
                 </Box>
-              </Box>
-            )}
 
-            <Typography
-              variant="caption"
-              sx={{ display: 'block', mt: 1, color: 'text.secondary' }}
-            >
-              Click on a cell to place or remove a symbol. Layout is a simplified
-              grid for prototype. Appliance types (Fan, AC, Geyser, Appliance,
-              MCB, DB) are stored as light/socket/switch points with extra
-              metadata so future versions can compute dedicated loads and DB
-              layouts.
-            </Typography>
-          </>
-        )}
+                {rooms.length === 0 ? (
+                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                        Add a room above to start placing fixtures.
+                    </Typography>
+                ) : (
+                    <Box
+                        sx={{
+                            display: 'grid',
+                            // Left: layout grid, Right: tools/legend
+                            gridTemplateColumns: {
+                                xs: '1fr',
+                                md: 'minmax(0, 1.7fr) minmax(320px, 1.1fr)',
+                                lg: 'minmax(0, 2fr) minmax(360px, 1.2fr)',
+                            },
+                            gap: 3,
+                            alignItems: 'flex-start',
+                        }}
+                    >
+                        {/* Grid */}
+                        <Box
+                            sx={{
+                                borderRadius: 2,
+                                border: '1px solid #e0e0e0',
+                                padding: 1.5,
+                                backgroundColor: 'white',
+                                display: 'inline-block',
+                            }}
+                        >
+                            <Typography
+                                variant="subtitle2"
+                                sx={{ mb: 1, fontWeight: 600 }}
+                            >
+                                Layout – {currentRoomName}
+                            </Typography>
+                            <Box
+                                sx={{
+                                    display: 'grid',
+                                    gridTemplateColumns: `repeat(${GRID_COLS}, 32px)`,
+                                    gridTemplateRows: `repeat(${GRID_ROWS}, 32px)`,
+                                    gap: '4px',
+                                }}
+                            >
+                                {Array.from({ length: GRID_ROWS }).map((_, row) =>
+                                    Array.from({ length: GRID_COLS }).map((_, col) => {
+                                        const el = activeLayout.find(
+                                            (e) => e.x === col && e.y === row
+                                        );
+                                        const { label, bg } = elementToVisual(el);
 
-        {error && (
-          <Typography variant="body2" sx={{ color: 'error.main', mt: 1 }}>
-            {error}
-          </Typography>
-        )}
-        {message && (
-          <Typography variant="body2" sx={{ color: 'success.main', mt: 1 }}>
-            {message}
-          </Typography>
-        )}
-      </CardContent>
-    </Card>
-  );
+                                        return (
+                                            <Box
+                                                key={`${col}-${row}`}
+                                                onClick={() => handleCellClick(col, row)}
+                                                sx={{
+                                                    width: 32,
+                                                    height: 32,
+                                                    borderRadius: 0.75,
+                                                    border: '1px dashed #cfd8dc',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    fontSize: label ? '1.1rem' : '0.8rem',
+                                                    backgroundColor: bg,
+                                                    cursor: 'pointer',
+                                                    '&:hover': {
+                                                        borderColor: '#90caf9',
+                                                        boxShadow: '0 0 0 1px rgba(25, 118, 210, 0.25)',
+                                                    },
+                                                }}
+                                            >
+                                                {label}
+                                            </Box>
+                                        );
+                                    })
+                                )}
+                            </Box>
+                            <Typography
+                                variant="caption"
+                                sx={{ display: 'block', mt: 1, color: 'text.secondary' }}
+                            >
+                                Click cells to place symbols. Use “Erase ⛔” to clear a
+                                cell. Layout is symbolic (not to scale).
+                            </Typography>
+                        </Box>
+
+                        {/* Tools / Legend */}
+                        <Box
+                            sx={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 2,
+                                maxHeight: 420,
+                                // allow scroll if content taller than card
+                                overflowY: 'auto',
+                                pr: 1,
+                            }}
+                        >
+                            <Typography
+                                variant="subtitle2"
+                                sx={{ fontWeight: 600 }}
+                            >
+                                Tools &amp; Legend
+                            </Typography>
+
+                            {/* Tools */}
+                            <Box
+                                sx={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                                    gap: 1,
+                                }}
+                            >
+                                {TOOLS.map((tool) => (
+                                    <Button
+                                        key={tool.id}
+                                        variant={
+                                            selectedTool === tool.id ? 'contained' : 'outlined'
+                                        }
+                                        size="small"
+                                        onClick={() => setSelectedTool(tool.id)}
+                                        sx={{
+                                            borderRadius: 999,
+                                            textTransform: 'none',
+                                            paddingInline: 1.25,
+                                            minWidth: 0,
+                                            justifyContent: 'flex-start',
+                                            fontSize: '0.8rem',
+                                            whiteSpace: 'nowrap',
+                                        }}
+                                    >
+                                        <span style={{ marginRight: 6 }}>{tool.symbol}</span>
+                                        {tool.label}
+                                    </Button>
+                                ))}
+                            </Box>
+
+                            {/* Legend */}
+                            <Box
+                                sx={{
+                                    fontSize: '0.8rem',
+                                    color: 'text.secondary',
+                                    mt: 1,
+                                }}
+                            >
+                                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                                    Fixture defaults (prototype):
+                                </Typography>
+                                <ul style={{ paddingLeft: '1.2rem', margin: 0 }}>
+                                    <li>💡 Ceiling Light – 12W</li>
+                                    <li>📏 Tube Light – 20W</li>
+                                    <li>🌀 Fan – 75W</li>
+                                    <li>❄ AC – ~1.5kW</li>
+                                    <li>🔌 Socket 6A – ~100W (general)</li>
+                                    <li>🔌⚡ Socket 16A / heavy – ~2kW</li>
+                                    <li>🚿 Geyser – ~2kW</li>
+                                    <li>🌪 Exhaust – 40W</li>
+                                    <li>📺 TV point – low load (ignored for now)</li>
+                                    <li>📡 WiFi router – low load (ignored for now)</li>
+                                    <li>SW Switch, MCB, DB – protection / control only</li>
+                                </ul>
+                                <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                                    Exact load calculations are approximated in the prototype
+                                    design engine and should be refined project-wise.
+                                </Typography>
+                            </Box>
+                        </Box>
+                    </Box>
+                )}
+            </CardContent>
+        </Card>
+    );
 }

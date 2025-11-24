@@ -73,7 +73,15 @@ export default function LandingPage() {
                             consultants who want a fast, safe starting point.
                         </Typography>
 
-                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+                        {/* Main CTAs + Auth buttons */}
+                        <Box
+                            sx={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                gap: 2,
+                                alignItems: 'center',
+                            }}
+                        >
                             {demoConfigured ? (
                                 <Button
                                     component={NextLink}
@@ -134,6 +142,44 @@ export default function LandingPage() {
                                 href="mailto:you@example.com"
                             >
                                 Book a walkthrough
+                            </Button>
+
+                            {/* NEW: Login & Signup */}
+                            <Button
+                                component={NextLink}
+                                href="/auth/login"
+                                variant="text"
+                                sx={{
+                                    textTransform: 'none',
+                                    px: 2,
+                                    fontSize: '0.9rem',
+                                    color: '#e5e7eb',
+                                    '&:hover': {
+                                        backgroundColor: 'rgba(15,23,42,0.6)',
+                                    },
+                                }}
+                            >
+                                Log in
+                            </Button>
+                            <Button
+                                component={NextLink}
+                                href="/auth/signup"
+                                variant="outlined"
+                                sx={{
+                                    borderRadius: 999,
+                                    textTransform: 'none',
+                                    px: 2.5,
+                                    py: 0.8,
+                                    fontSize: '0.9rem',
+                                    borderColor: '#22c55e',
+                                    color: '#bbf7d0',
+                                    '&:hover': {
+                                        borderColor: '#bbf7d0',
+                                        backgroundColor: 'rgba(22,163,74,0.25)',
+                                    },
+                                }}
+                            >
+                                Sign up
                             </Button>
                         </Box>
 

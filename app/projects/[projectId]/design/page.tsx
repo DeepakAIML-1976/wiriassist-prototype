@@ -142,9 +142,7 @@ export default function ProjectDesignPage() {
         Record<string, CE_RoomElement[]>
     >({});
     const [savingLayout, setSavingLayout] = useState(false);
-    const [layoutSaveMessage, setLayoutSaveMessage] = useState<string | null>(
-        null
-    );
+    const [layoutSaveMessage, setLayoutSaveMessage] = useState<string | null>(null);
 
     // Tabs:
     // 0 = Design Summary
@@ -195,6 +193,18 @@ export default function ProjectDesignPage() {
     const [layoutAiText, setLayoutAiText] = useState('');
     const [layoutAiError, setLayoutAiError] = useState<string | null>(null);
 
+    // ---------- Manufacturer-based pricing state ----------
+
+    const [manufacturers, setManufacturers] = useState<
+        { id: string; name: string }[]
+    >([]);
+    const [selectedManufacturerId, setSelectedManufacturerId] = useState<
+        string | ''
+    >('');
+    const [priceMap, setPriceMap] = useState<Record<string, number>>({});
+    const [pricingLoading, setPricingLoading] = useState(false);
+    const [pricingError, setPricingError] = useState<string | null>(null);
+
     // ------------- Load layouts from Supabase -------------
 
     const loadLayoutsForRooms = async (roomsList: Room[]) => {
@@ -211,7 +221,7 @@ export default function ProjectDesignPage() {
                 .in('room_id', roomIds);
 
             if (error) {
-                console.error('Supabase room_elements fetch error:', error);
+                console.warn('Supabase room_elements fetch error:', error);
                 return;
             }
 
@@ -252,8 +262,10 @@ export default function ProjectDesignPage() {
                 .single();
 
             if (projectError) {
-                console.error('Supabase project fetch error:', projectError);
-                setError(projectError.message || 'Failed to load project');
+                const msg =
+                    (projectError as any)?.message || 'Failed to load project';
+                console.warn('Supabase project fetch error:', projectError);
+                setError(msg);
                 setProject(null);
             } else {
                 setProject(projectData as Project);
@@ -266,8 +278,9 @@ export default function ProjectDesignPage() {
                 .order('created_at', { ascending: true });
 
             if (roomsError) {
-                console.error('Supabase rooms fetch error:', roomsError);
-                setError((prev) => prev || roomsError.message || 'Failed to load rooms');
+                const msg = (roomsError as any)?.message || 'Failed to load rooms';
+                console.warn('Supabase rooms fetch error:', roomsError);
+                setError((prev) => prev || msg);
             } else {
                 const loadedRooms = (roomsData || []) as Room[];
                 setRooms(loadedRooms);
@@ -287,6 +300,111 @@ export default function ProjectDesignPage() {
         void loadData();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projectId]);
+
+    // ---------- Load manufacturers from material_price_lists ----------
+
+    useEffect(() => {
+        const loadManufacturers = async () => {
+            try {
+                setPricingError(null);
+
+                // We derive the manufacturer list from material_price_lists
+                const { data, error } = await supabase
+                    .from('material_price_lists')
+                    .select('manufacturer')
+                    .order('manufacturer', { ascending: true });
+
+                if (error) {
+                    console.warn('Error loading manufacturers:', error);
+                    setPricingError(
+                        (error as any)?.message ||
+                        'Failed to load manufacturers list'
+                    );
+                    return;
+                }
+
+                const names = Array.from(
+                    new Set(
+                        (data || [])
+                            .map((row: any) => row.manufacturer as string | null)
+                            .filter((v): v is string => !!v)
+                    )
+                );
+
+                const list = names.map((name) => ({
+                    id: name,
+                    name,
+                }));
+
+                setManufacturers(list);
+
+                if (!selectedManufacturerId) {
+                    setSelectedManufacturerId('');
+                }
+            } catch (err: any) {
+                console.error(err);
+                setPricingError(
+                    err.message || 'Unexpected error loading manufacturers'
+                );
+            }
+        };
+
+        void loadManufacturers();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // ---------- Load price list whenever manufacturer changes ----------
+
+    useEffect(() => {
+        const loadPrices = async () => {
+            // Empty string means "prototype default" – no DB override
+            if (!selectedManufacturerId) {
+                setPriceMap({});
+                return;
+            }
+
+            try {
+                setPricingLoading(true);
+                setPricingError(null);
+
+                const { data, error } = await supabase
+                    .from('material_price_lists')
+                    .select('item_label, unit_price, manufacturer')
+                    .eq('manufacturer', selectedManufacturerId);
+
+                if (error) {
+                    console.warn('Error loading manufacturer prices:', error);
+                    setPricingError(
+                        (error as any)?.message ||
+                        'Failed to load price list for manufacturer'
+                    );
+                    setPriceMap({});
+                    return;
+                }
+
+                const map: Record<string, number> = {};
+                for (const row of data || []) {
+                    const key = (row as any).item_label as string | undefined;
+                    const price = Number((row as any).unit_price);
+                    if (key && !Number.isNaN(price)) {
+                        map[key] = price;
+                    }
+                }
+
+                setPriceMap(map);
+            } catch (err: any) {
+                console.error(err);
+                setPricingError(
+                    err.message || 'Unexpected error loading price list'
+                );
+                setPriceMap({});
+            } finally {
+                setPricingLoading(false);
+            }
+        };
+
+        void loadPrices();
+    }, [selectedManufacturerId]);
 
     // ------------- Add Room -------------
 
@@ -325,7 +443,7 @@ export default function ProjectDesignPage() {
 
             if (error) {
                 console.error('Supabase insert room error:', error);
-                throw new Error(error.message || 'Failed to add room');
+                throw new Error((error as any)?.message || 'Failed to add room');
             }
 
             const newRoom = data as Room;
@@ -381,8 +499,14 @@ export default function ProjectDesignPage() {
                 .eq('room_id', roomId);
 
             if (elementsError) {
-                console.error('Supabase delete room_elements error:', elementsError);
-                throw new Error(elementsError.message || 'Failed to delete room layout.');
+                console.error(
+                    'Supabase delete room_elements error:',
+                    elementsError
+                );
+                throw new Error(
+                    (elementsError as any)?.message ||
+                    'Failed to delete room layout.'
+                );
             }
 
             const { error: roomError } = await supabase
@@ -392,7 +516,9 @@ export default function ProjectDesignPage() {
 
             if (roomError) {
                 console.error('Supabase delete room error:', roomError);
-                throw new Error(roomError.message || 'Failed to delete room.');
+                throw new Error(
+                    (roomError as any)?.message || 'Failed to delete room.'
+                );
             }
 
             setRooms((prev) => prev.filter((r) => r.id !== roomId));
@@ -443,7 +569,10 @@ export default function ProjectDesignPage() {
 
             if (delError) {
                 console.error('Supabase delete room_elements error:', delError);
-                throw new Error(delError.message || 'Failed to clear old layout elements.');
+                throw new Error(
+                    (delError as any)?.message ||
+                    'Failed to clear old layout elements.'
+                );
             }
 
             if (rowsToInsert.length > 0) {
@@ -452,8 +581,13 @@ export default function ProjectDesignPage() {
                     .insert(rowsToInsert);
 
                 if (insError) {
-                    console.error('Supabase insert room_elements error:', insError);
-                    throw new Error(insError.message || 'Failed to save layout.');
+                    console.error(
+                        'Supabase insert room_elements error:',
+                        insError
+                    );
+                    throw new Error(
+                        (insError as any)?.message || 'Failed to save layout.'
+                    );
                 }
             }
 
@@ -653,11 +787,19 @@ export default function ProjectDesignPage() {
         return rows;
     }, [rooms, layoutsState, designResult]);
 
-    // ------------- BOM pricing -------------
+    // ------------- BOM pricing (with manufacturer override) -------------
 
     const pricedBom = useMemo(() => {
         const rows: PricedBomRow[] = bom.map((row) => {
-            const unitPrice = PRICE_LIST[row.item];
+            const manufacturerPrice = priceMap[row.item];
+            const fallbackPrice = PRICE_LIST[row.item];
+            const unitPrice =
+                manufacturerPrice != null
+                    ? manufacturerPrice
+                    : fallbackPrice != null
+                        ? fallbackPrice
+                        : undefined;
+
             const lineTotal =
                 unitPrice != null ? Math.round(unitPrice * row.qty) : undefined;
             return { ...row, unitPrice, lineTotal };
@@ -666,7 +808,7 @@ export default function ProjectDesignPage() {
         const total = rows.reduce((sum, row) => sum + (row.lineTotal ?? 0), 0);
 
         return { rows, total };
-    }, [bom]);
+    }, [bom, priceMap]);
 
     // ------------- AI Copilot -------------
 
@@ -754,14 +896,18 @@ export default function ProjectDesignPage() {
                     );
                 }
 
-                throw new Error('AI optimisation failed. Check server logs for details.');
+                throw new Error(
+                    'AI optimisation failed. Check server logs for details.'
+                );
             }
 
             const data = await res.json();
             setOptText(data.suggestions || 'No optimisation suggestions returned.');
         } catch (err: any) {
             console.error(err);
-            setOptError(err.message || 'Failed to get optimisation suggestions.');
+            setOptError(
+                err.message || 'Failed to get optimisation suggestions.'
+            );
         } finally {
             setOptLoading(false);
         }
@@ -803,7 +949,9 @@ export default function ProjectDesignPage() {
             setClientSummaryText(data.summary || 'No summary generated.');
         } catch (err: any) {
             console.error(err);
-            setClientSummaryError(err.message || 'Failed to generate summary.');
+            setClientSummaryError(
+                err.message || 'Failed to generate summary.'
+            );
         } finally {
             setClientSummaryLoading(false);
         }
@@ -1014,7 +1162,8 @@ export default function ProjectDesignPage() {
                             onChange={(e) =>
                                 setRoomForm((prev) => ({
                                     ...prev,
-                                    lighting_pref: e.target.value as Room['lighting_pref'],
+                                    lighting_pref:
+                                        e.target.value as Room['lighting_pref'],
                                 }))
                             }
                             sx={{ minWidth: 160 }}
@@ -1030,7 +1179,10 @@ export default function ProjectDesignPage() {
                             inputProps={{ step: '0.1', min: '1' }}
                             value={roomForm.length_m}
                             onChange={(e) =>
-                                setRoomForm((prev) => ({ ...prev, length_m: e.target.value }))
+                                setRoomForm((prev) => ({
+                                    ...prev,
+                                    length_m: e.target.value,
+                                }))
                             }
                             sx={{ width: 120 }}
                         />
@@ -1041,7 +1193,10 @@ export default function ProjectDesignPage() {
                             inputProps={{ step: '0.1', min: '1' }}
                             value={roomForm.width_m}
                             onChange={(e) =>
-                                setRoomForm((prev) => ({ ...prev, width_m: e.target.value }))
+                                setRoomForm((prev) => ({
+                                    ...prev,
+                                    width_m: e.target.value,
+                                }))
                             }
                             sx={{ width: 120 }}
                         />
@@ -1070,7 +1225,12 @@ export default function ProjectDesignPage() {
                                 <Box component="thead" sx={{ backgroundColor: '#f1f3f8' }}>
                                     <Box
                                         component="tr"
-                                        sx={{ '& th': { padding: '6px 10px', fontSize: '0.8rem' } }}
+                                        sx={{
+                                            '& th': {
+                                                padding: '6px 10px',
+                                                fontSize: '0.8rem',
+                                            },
+                                        }}
                                     >
                                         <Box component="th" align="left">
                                             Name
@@ -1095,7 +1255,10 @@ export default function ProjectDesignPage() {
                                             component="tr"
                                             key={r.id}
                                             sx={{
-                                                '& td': { padding: '6px 10px', fontSize: '0.85rem' },
+                                                '& td': {
+                                                    padding: '6px 10px',
+                                                    fontSize: '0.85rem',
+                                                },
                                                 '&:nth-of-type(even)': {
                                                     backgroundColor: '#fafbff',
                                                 },
@@ -1166,7 +1329,9 @@ export default function ProjectDesignPage() {
                             <Button
                                 variant="outlined"
                                 disabled={!projectId || rooms.length === 0}
-                                onClick={() => router.push(`/projects/${projectId}/report`)}
+                                onClick={() =>
+                                    router.push(`/projects/${projectId}/report`)
+                                }
                                 sx={{ borderRadius: 2, textTransform: 'none' }}
                             >
                                 View Report / PDF
@@ -1224,9 +1389,13 @@ export default function ProjectDesignPage() {
                                             </Typography>
                                             <Typography variant="body2">
                                                 Total lighting load:{' '}
-                                                <strong>{designResult.totalLightingLoadW} W</strong> ·
-                                                Total socket load:{' '}
-                                                <strong>{designResult.totalSocketLoadW} W</strong>
+                                                <strong>
+                                                    {designResult.totalLightingLoadW} W
+                                                </strong>{' '}
+                                                · Total socket load:{' '}
+                                                <strong>
+                                                    {designResult.totalSocketLoadW} W
+                                                </strong>
                                             </Typography>
                                             {designResult.circuits &&
                                                 designResult.circuits.length > 0 && (
@@ -1319,11 +1488,21 @@ export default function ProjectDesignPage() {
                                                                 },
                                                             }}
                                                         >
-                                                            <Box component="td">{rd.roomName}</Box>
-                                                            <Box component="td">{rd.fixtures}</Box>
-                                                            <Box component="td">{rd.sockets}</Box>
-                                                            <Box component="td">{rd.lightingLoadW}</Box>
-                                                            <Box component="td">{rd.socketLoadW}</Box>
+                                                            <Box component="td">
+                                                                {rd.roomName}
+                                                            </Box>
+                                                            <Box component="td">
+                                                                {rd.fixtures}
+                                                            </Box>
+                                                            <Box component="td">
+                                                                {rd.sockets}
+                                                            </Box>
+                                                            <Box component="td">
+                                                                {rd.lightingLoadW}
+                                                            </Box>
+                                                            <Box component="td">
+                                                                {rd.socketLoadW}
+                                                            </Box>
                                                         </Box>
                                                     ))}
                                                 </Box>
@@ -1441,7 +1620,9 @@ export default function ProjectDesignPage() {
                                             size="small"
                                             variant="contained"
                                             onClick={handleAiAsk}
-                                            disabled={!designResult || aiLoading || !aiInput.trim()}
+                                            disabled={
+                                                !designResult || aiLoading || !aiInput.trim()
+                                            }
                                             sx={{ borderRadius: 2, textTransform: 'none' }}
                                         >
                                             {aiLoading ? 'Thinking…' : 'Ask AI'}
@@ -1453,7 +1634,9 @@ export default function ProjectDesignPage() {
                                             disabled={!designResult || clientSummaryLoading}
                                             sx={{ borderRadius: 2, textTransform: 'none' }}
                                         >
-                                            {clientSummaryLoading ? 'Creating…' : 'Client Summary'}
+                                            {clientSummaryLoading
+                                                ? 'Creating…'
+                                                : 'Client Summary'}
                                         </Button>
                                         <Button
                                             size="small"
@@ -1502,7 +1685,10 @@ export default function ProjectDesignPage() {
                                         ) : (
                                             <Typography
                                                 variant="body2"
-                                                sx={{ whiteSpace: 'pre-line', fontSize: '0.85rem' }}
+                                                sx={{
+                                                    whiteSpace: 'pre-line',
+                                                    fontSize: '0.85rem',
+                                                }}
                                             >
                                                 {optText}
                                             </Typography>
@@ -1532,7 +1718,10 @@ export default function ProjectDesignPage() {
                                             <Box
                                                 component="tr"
                                                 sx={{
-                                                    '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                                    '& th': {
+                                                        padding: '6px 10px',
+                                                        fontSize: '0.8rem',
+                                                    },
                                                 }}
                                             >
                                                 <Box component="th" align="left">
@@ -1571,7 +1760,9 @@ export default function ProjectDesignPage() {
                                                     <Box component="td">
                                                         {circuitTypeLabel(c.id, c.name)}
                                                     </Box>
-                                                    <Box component="td">{Math.round(c.load_W)}</Box>
+                                                    <Box component="td">
+                                                        {Math.round(c.load_W)}
+                                                    </Box>
                                                     <Box component="td">{c.breaker_A}</Box>
                                                     <Box component="td">
                                                         {wireSizeForBreaker(c.breaker_A)}
@@ -1620,7 +1811,10 @@ export default function ProjectDesignPage() {
                                         <Box
                                             component="tr"
                                             sx={{
-                                                '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                                '& th': {
+                                                    padding: '6px 10px',
+                                                    fontSize: '0.8rem',
+                                                },
                                             }}
                                         >
                                             <Box component="th" align="left">
@@ -1738,7 +1932,11 @@ export default function ProjectDesignPage() {
                                             <Button
                                                 size="small"
                                                 variant="text"
-                                                sx={{ textTransform: 'none', minWidth: 0, p: 0 }}
+                                                sx={{
+                                                    textTransform: 'none',
+                                                    minWidth: 0,
+                                                    p: 0,
+                                                }}
                                                 onClick={() => handleExplainRule(f)}
                                             >
                                                 Explain
@@ -1750,7 +1948,8 @@ export default function ProjectDesignPage() {
                                             variant="body2"
                                             sx={{ color: 'text.secondary', mt: 1 }}
                                         >
-                                            Showing first 12 findings. Check console for full report.
+                                            Showing first 12 findings. Check console for full
+                                            report.
                                         </Typography>
                                     )}
 
@@ -1775,7 +1974,10 @@ export default function ProjectDesignPage() {
                                                 {ruleExplainLoading ? (
                                                     <Typography variant="body2">
                                                         Explaining rule
-                                                        {ruleExplainForId ? ` (${ruleExplainForId})` : ''}…
+                                                        {ruleExplainForId
+                                                            ? ` (${ruleExplainForId})`
+                                                            : ''}{' '}
+                                                        …
                                                     </Typography>
                                                 ) : ruleExplainError ? (
                                                     <Typography
@@ -1831,7 +2033,9 @@ export default function ProjectDesignPage() {
                                                 disabled={savingLayout || rooms.length === 0}
                                                 sx={{ borderRadius: 2, textTransform: 'none' }}
                                             >
-                                                {savingLayout ? 'Saving…' : 'Save Layout to Project'}
+                                                {savingLayout
+                                                    ? 'Saving…'
+                                                    : 'Save Layout to Project'}
                                             </Button>
                                         </Box>
                                     </Box>
@@ -1864,7 +2068,8 @@ export default function ProjectDesignPage() {
                                         onChange={(roomId, elements) =>
                                             setLayoutsState((prev) => ({
                                                 ...prev,
-                                                [roomId]: elements as unknown as CE_RoomElement[],
+                                                [roomId]:
+                                                    elements as unknown as CE_RoomElement[],
                                             }))
                                         }
                                     />
@@ -1918,15 +2123,67 @@ export default function ProjectDesignPage() {
                                 variant="subtitle1"
                                 sx={{ fontWeight: 600, mb: 0.5 }}
                             >
-                                Pricing / Cost Estimate (Prototype)
+                                Pricing / Cost Estimate
                             </Typography>
                             <Typography
                                 variant="body2"
                                 sx={{ color: 'text.secondary', mb: 1 }}
                             >
-                                Rough material cost based on a simple price list for Mumbai.
+                                Rough material cost based on a price list for Mumbai.
                                 Labour, taxes and brand / quality variations are not included.
                             </Typography>
+
+                            {/* Manufacturer selector */}
+                            <Box
+                                display="flex"
+                                alignItems="center"
+                                flexWrap="wrap"
+                                gap={2}
+                                sx={{ mb: 1.5 }}
+                            >
+                                <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                                    Price list:
+                                </Typography>
+                                <Select
+                                    size="small"
+                                    value={selectedManufacturerId}
+                                    onChange={(e) =>
+                                        setSelectedManufacturerId(
+                                            e.target.value
+                                                ? String(e.target.value)
+                                                : ''
+                                        )
+                                    }
+                                    displayEmpty
+                                    sx={{ minWidth: 240 }}
+                                >
+                                    <MenuItem value="">
+                                        <em>Default (built-in prototype list)</em>
+                                    </MenuItem>
+                                    {manufacturers.map((m) => (
+                                        <MenuItem key={m.id} value={m.id}>
+                                            {m.name}
+                                        </MenuItem>
+                                    ))}
+                                </Select>
+
+                                {pricingLoading && (
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ color: 'text.secondary' }}
+                                    >
+                                        Loading prices…
+                                    </Typography>
+                                )}
+                                {pricingError && (
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ color: 'error.main' }}
+                                    >
+                                        {pricingError}
+                                    </Typography>
+                                )}
+                            </Box>
 
                             {pricedBom.rows.length === 0 ? (
                                 <Typography variant="body2" sx={{ color: 'text.secondary' }}>
@@ -1943,7 +2200,10 @@ export default function ProjectDesignPage() {
                                             <Box
                                                 component="tr"
                                                 sx={{
-                                                    '& th': { padding: '6px 10px', fontSize: '0.8rem' },
+                                                    '& th': {
+                                                        padding: '6px 10px',
+                                                        fontSize: '0.8rem',
+                                                    },
                                                 }}
                                             >
                                                 <Box component="th" align="left">
@@ -2002,10 +2262,26 @@ export default function ProjectDesignPage() {
                                         sx={{
                                             mt: 1.5,
                                             display: 'flex',
-                                            justifyContent: 'flex-end',
+                                            flexDirection: 'column',
+                                            alignItems: 'flex-end',
+                                            gap: 0.5,
                                         }}
                                     >
-                                        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                                        <Typography
+                                            variant="subtitle2"
+                                            sx={{ color: 'text.secondary' }}
+                                        >
+                                            Price source:&nbsp;
+                                            {selectedManufacturerId
+                                                ? manufacturers.find(
+                                                    (m) => m.id === selectedManufacturerId
+                                                )?.name || 'Selected manufacturer'
+                                                : 'Built-in prototype list'}
+                                        </Typography>
+                                        <Typography
+                                            variant="subtitle1"
+                                            sx={{ fontWeight: 600 }}
+                                        >
                                             Estimated material total:{' '}
                                             {pricedBom.total > 0
                                                 ? `₹ ${pricedBom.total.toLocaleString('en-IN')}`

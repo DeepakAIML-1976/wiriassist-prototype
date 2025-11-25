@@ -99,6 +99,7 @@ export default function LoginPage() {
                         onSubmit={handleSubmit}
                         sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}
                     >
+
                         <TextField
                             label="Email"
                             type="email"
@@ -106,7 +107,22 @@ export default function LoginPage() {
                             fullWidth
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
-                            InputLabelProps={{ shrink: true }}
+                            InputLabelProps={{ style: { color: '#cbd5f5' } }}
+                            InputProps={{
+                                sx: {
+                                    paddingTop: '12px',
+                                    color: '#f9fafb',
+                                    '& .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: 'rgba(148,163,184,0.4)',
+                                    },
+                                    '&:hover .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: '#38bdf8',
+                                    },
+                                    '&.Mui-focused .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: '#22c55e',
+                                    },
+                                },
+                            }}
                         />
                         <TextField
                             label="Password"
@@ -115,7 +131,22 @@ export default function LoginPage() {
                             fullWidth
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            InputLabelProps={{ shrink: true }}
+                            InputLabelProps={{ style: { color: '#cbd5f5' } }}
+                            InputProps={{
+                                sx: {
+                                    paddingTop: '12px',
+                                    color: '#f9fafb',
+                                    '& .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: 'rgba(148,163,184,0.4)',
+                                    },
+                                    '&:hover .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: '#38bdf8',
+                                    },
+                                    '&.Mui-focused .MuiOutlinedInput-notchedOutline': {
+                                        borderColor: '#22c55e',
+                                    },
+                                },
+                            }}
                         />
 
                         <Button

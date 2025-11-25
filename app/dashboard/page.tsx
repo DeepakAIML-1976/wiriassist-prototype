@@ -1,307 +1,736 @@
-﻿'use client';
+﻿// app/dashboard/page.tsx
+'use client';
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import {
-    Box,
-    Button,
-    Card,
-    CardContent,
-    CircularProgress,
-    Typography,
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  MenuItem,
+  TextField,
+  Typography,
 } from '@mui/material';
 import { supabase } from '@/lib/supabaseClient';
 import { DEMO_PROJECT_ID } from '@/config/demoProject';
 
 type UserInfo = {
-    email: string | null;
+  id: string;
+  email: string | null;
+};
+
+type Project = {
+  id: string;
+  name: string;
+  type: string | null;
+  city: string | null;
+  country: string | null;
+  standard: string | null;
+  created_at: string;
+  owner_user_id: string | null;
 };
 
 export default function DashboardPage() {
-    const router = useRouter();
-    const [user, setUser] = useState<UserInfo | null>(null);
-    const [loading, setLoading] = useState(true);
+  const router = useRouter();
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [loadingUser, setLoadingUser] = useState(true);
 
-    useEffect(() => {
-        let isMounted = true;
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
 
-        const loadUser = async () => {
-            try {
-                const {
-                    data: { user },
-                } = await supabase.auth.getUser();
+  const demoConfigured = DEMO_PROJECT_ID !== 'DEMO_PROJECT_ID_NOT_SET';
 
-                if (!isMounted) return;
+  // ---- New Project dialog state ----
+  const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newType, setNewType] = useState<'res_2bhk' | 'small_office' | 'warehouse'>(
+    'res_2bhk'
+  );
+  const [newCity, setNewCity] = useState('');
+  const [newCountry, setNewCountry] = useState('India');
+  const [newStandard, setNewStandard] = useState('IS');
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [newProjectError, setNewProjectError] = useState<string | null>(null);
 
-                if (user) {
-                    setUser({ email: user.email ?? null });
-                } else {
-                    setUser(null);
-                }
-            } catch (err) {
-                console.error('Error fetching user:', err);
-                setUser(null);
-            } finally {
-                if (isMounted) setLoading(false);
-            }
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadUserAndProjects = async () => {
+      try {
+        setLoadingUser(true);
+        setProjectsError(null);
+
+        // 1) Get current user from Supabase Auth
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
+
+        if (!isMounted) return;
+
+        if (userError) {
+          console.error('Error fetching user:', userError);
+          setUser(null);
+          return;
+        }
+
+        if (!user) {
+          setUser(null);
+          return;
+        }
+
+        const u: UserInfo = {
+          id: user.id,
+          email: user.email ?? null,
         };
+        setUser(u);
 
-        void loadUser();
+        // 2) Load this user's projects
+        setLoadingProjects(true);
 
-        return () => {
-            isMounted = false;
-        };
-    }, []);
+        const { data, error } = await supabase
+          .from('projects')
+          .select('*')
+          .eq('owner_user_id', user.id)
+          .order('created_at', { ascending: false });
 
-    const handleLogout = async () => {
-        await supabase.auth.signOut();
-        router.push('/');
+        if (error) {
+          console.error('Error fetching projects:', error);
+          setProjects([]);
+          setProjectsError(
+            error.message || 'Failed to load your projects. Please try again.'
+          );
+        } else {
+          setProjects((data || []) as Project[]);
+        }
+      } catch (err: any) {
+        console.error('Unexpected error loading dashboard:', err);
+        if (isMounted) {
+          setProjects([]);
+          setProjectsError(
+            err?.message || 'Unexpected error loading dashboard data.'
+          );
+        }
+      } finally {
+        if (isMounted) {
+          setLoadingUser(false);
+          setLoadingProjects(false);
+        }
+      }
     };
 
-    const demoConfigured = DEMO_PROJECT_ID !== 'DEMO_PROJECT_ID_NOT_SET';
+    void loadUserAndProjects();
 
-    if (loading) {
-        return (
-            <Box
-                sx={{
-                    minHeight: '100vh',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    bgcolor: '#0f172a',
-                }}
-            >
-                <CircularProgress />
-            </Box>
-        );
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    router.push('/');
+  };
+
+  // ---- New Project dialog handlers ----
+
+  const openNewProjectDialog = () => {
+    setNewProjectError(null);
+    setNewName('');
+    setNewType('res_2bhk');
+    setNewCity('');
+    setNewCountry('India');
+    setNewStandard('IS');
+    setNewDialogOpen(true);
+  };
+
+  const closeNewProjectDialog = () => {
+    if (creatingProject) return;
+    setNewDialogOpen(false);
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNewProjectError(null);
+
+    if (!newName.trim()) {
+      setNewProjectError('Please enter a project name.');
+      return;
     }
 
-    if (!user) {
-        return (
-            <Box
+    try {
+      setCreatingProject(true);
+
+      // Ensure user is still available
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError || !user) {
+        throw new Error('You must be logged in to create a project.');
+      }
+
+      const { data, error } = await supabase
+        .from('projects')
+        .insert({
+          name: newName.trim(),
+          type: newType,
+          city: newCity.trim() || null,
+          country: newCountry.trim() || null,
+          standard: newStandard.trim() || null,
+          owner_user_id: user.id,
+        })
+        .select('*')
+        .single();
+
+      if (error) {
+        console.error('Error creating project:', error);
+        throw new Error(error.message || 'Failed to create project.');
+      }
+
+      const created = data as Project;
+
+      // Update local list
+      setProjects((prev) => [created, ...prev]);
+
+      // Close dialog
+      setNewDialogOpen(false);
+
+      // Navigate to design page for the new project
+      router.push(`/projects/${created.id}/design`);
+    } catch (err: any) {
+      console.error(err);
+      setNewProjectError(err.message || 'Failed to create project.');
+    } finally {
+      setCreatingProject(false);
+    }
+  };
+
+  // ---------- Loading state ----------
+  if (loadingUser) {
+    return (
+      <Box
+        sx={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: '#0f172a',
+        }}
+      >
+        <CircularProgress />
+      </Box>
+    );
+  }
+
+  // ---------- Not logged in ----------
+  if (!user) {
+    return (
+      <Box
+        sx={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: '#0f172a',
+          color: '#e5e7eb',
+          px: 2,
+        }}
+      >
+        <Card
+          sx={{
+            maxWidth: 480,
+            width: '100%',
+            borderRadius: 3,
+            boxShadow: 6,
+            background:
+              'radial-gradient(circle at top left, #1f2937 0, #020617 55%, #020617 100%)',
+            border: '1px solid rgba(148,163,184,0.25)',
+          }}
+        >
+          <CardContent sx={{ p: 3 }}>
+            <Typography
+              variant="h5"
+              sx={{ fontWeight: 600, mb: 1, color: '#f9fafb' }}
+            >
+              Not logged in
+            </Typography>
+            <Typography
+              variant="body2"
+              sx={{ color: '#9ca3af', mb: 2 }}
+            >
+              Please log in to access your dashboard.
+            </Typography>
+            <Button
+              component={NextLink}
+              href="/auth/login"
+              variant="contained"
+              sx={{
+                borderRadius: 999,
+                textTransform: 'none',
+                background:
+                  'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+              }}
+            >
+              Go to login
+            </Button>
+          </CardContent>
+        </Card>
+      </Box>
+    );
+  }
+
+  // ---------- Logged in: main dashboard ----------
+  return (
+    <>
+      <Box
+        sx={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'center',
+          bgcolor: '#0f172a',
+          color: '#e5e7eb',
+          px: 2,
+          py: 6,
+        }}
+      >
+        <Card
+          sx={{
+            maxWidth: 1100,
+            width: '100%',
+            borderRadius: 3,
+            boxShadow: 6,
+            background:
+              'radial-gradient(circle at top left, #1f2937 0, #020617 55%, #020617 100%)',
+            border: '1px solid rgba(148,163,184,0.25)',
+          }}
+        >
+          <CardContent
+            sx={{
+              p: { xs: 3, md: 4 },
+              display: 'flex',
+              flexDirection: { xs: 'column', md: 'row' },
+              gap: 4,
+            }}
+          >
+            {/* Left: Greeting & quick actions */}
+            <Box sx={{ flex: 1.2 }}>
+              <Typography
+                variant="overline"
+                sx={{ color: '#38bdf8', letterSpacing: 2 }}
+              >
+                WiriAssist · Dashboard
+              </Typography>
+
+              <Typography
+                variant="h4"
                 sx={{
-                    minHeight: '100vh',
+                  fontWeight: 700,
+                  mt: 1,
+                  mb: 1,
+                  color: '#f9fafb',
+                }}
+              >
+                Welcome back,
+              </Typography>
+              <Typography
+                variant="body1"
+                sx={{ color: '#cbd5f5', mb: 3 }}
+              >
+                {user.email}
+              </Typography>
+
+              <Typography
+                variant="body2"
+                sx={{ color: '#9ca3af', mb: 2 }}
+              >
+                From here you can jump into the demo project, or into projects owned
+                by your account. In future iterations this dashboard can also show
+                BOM summaries, open warnings and client-ready exports.
+              </Typography>
+
+              <Box
+                sx={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 2,
+                  alignItems: 'center',
+                  mt: 2,
+                }}
+              >
+                {demoConfigured && (
+                  <Button
+                    component={NextLink}
+                    href={`/projects/${DEMO_PROJECT_ID}/design`}
+                    variant="contained"
+                    sx={{
+                      borderRadius: 999,
+                      textTransform: 'none',
+                      px: 3,
+                      py: 1.1,
+                      fontSize: '0.95rem',
+                      fontWeight: 600,
+                      background:
+                        'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+                      '&:hover': {
+                        background:
+                          'linear-gradient(135deg, #0ea5e9 0%, #22c55e 60%, #22c55e 100%)',
+                      },
+                    }}
+                  >
+                    Open demo project
+                  </Button>
+                )}
+
+                <Button
+                  component={NextLink}
+                  href="/"
+                  variant="outlined"
+                  sx={{
+                    borderRadius: 999,
+                    textTransform: 'none',
+                    px: 3,
+                    py: 1.1,
+                    fontSize: '0.9rem',
+                    borderColor: 'rgba(148,163,184,0.6)',
+                    color: '#e5e7eb',
+                    '&:hover': {
+                      borderColor: '#e5e7eb',
+                      backgroundColor: 'rgba(15,23,42,0.6)',
+                    },
+                  }}
+                >
+                  Back to landing
+                </Button>
+
+                <Button
+                  onClick={handleLogout}
+                  variant="text"
+                  sx={{
+                    textTransform: 'none',
+                    px: 2,
+                    fontSize: '0.9rem',
+                    color: '#f97373',
+                  }}
+                >
+                  Log out
+                </Button>
+              </Box>
+            </Box>
+
+            {/* Right: Your Projects */}
+            <Box
+              sx={{
+                flex: 1.3,
+                borderRadius: 2,
+                border: '1px solid rgba(148,163,184,0.35)',
+                background:
+                  'radial-gradient(circle at top, rgba(56,189,248,0.15), transparent 60%)',
+                p: 2.5,
+              }}
+            >
+              {/* Header row with title + New Project button */}
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  mb: 1,
+                }}
+              >
+                <Typography
+                  variant="subtitle1"
+                  sx={{ fontWeight: 600, color: '#e5e7eb' }}
+                >
+                  Your Projects
+                </Typography>
+
+                <Button
+                  variant="contained"
+                  size="small"
+                  onClick={openNewProjectDialog}
+                  sx={{
+                    borderRadius: 999,
+                    textTransform: 'none',
+                    fontSize: '0.8rem',
+                    py: 0.4,
+                    px: 1.6,
+                    background:
+                      'linear-gradient(135deg, #22c55e 0%, #16a34a 50%, #15803d 100%)',
+                    '&:hover': {
+                      background:
+                        'linear-gradient(135deg, #16a34a 0%, #15803d 60%, #15803d 100%)',
+                    },
+                  }}
+                >
+                  + New Project
+                </Button>
+              </Box>
+
+              <Typography
+                variant="body2"
+                sx={{ color: '#9ca3af', mb: 2 }}
+              >
+                These are projects where <code>owner_user_id</code> matches your
+                Supabase user. You can create new ones or link existing rows by
+                setting ownership in Supabase.
+              </Typography>
+
+              {projectsError && (
+                <Typography
+                  variant="body2"
+                  sx={{ color: '#fca5a5', mb: 1.5 }}
+                >
+                  {projectsError}
+                </Typography>
+              )}
+
+              {loadingProjects ? (
+                <Box
+                  sx={{
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    bgcolor: '#0f172a',
-                    color: '#e5e7eb',
-                    px: 2,
-                }}
-            >
-                <Card
-                    sx={{
-                        maxWidth: 480,
-                        width: '100%',
-                        borderRadius: 3,
-                        boxShadow: 6,
-                        background:
-                            'radial-gradient(circle at top left, #1f2937 0, #020617 55%, #020617 100%)',
-                        border: '1px solid rgba(148,163,184,0.25)',
-                    }}
+                    gap: 1,
+                    color: '#cbd5f5',
+                  }}
                 >
-                    <CardContent sx={{ p: 3 }}>
-                        <Typography
-                            variant="h5"
-                            sx={{ fontWeight: 600, mb: 1, color: '#f9fafb' }}
-                        >
-                            Not logged in
-                        </Typography>
-                        <Typography
+                  <CircularProgress size={18} />
+                  <Typography variant="body2">
+                    Loading your projects…
+                  </Typography>
+                </Box>
+              ) : projects.length === 0 ? (
+                <Box
+                  sx={{
+                    borderRadius: 2,
+                    border: '1px dashed rgba(148,163,184,0.6)',
+                    p: 2,
+                    mt: 1,
+                  }}
+                >
+                  <Typography
+                    variant="body2"
+                    sx={{ color: '#cbd5f5', mb: 1 }}
+                  >
+                    No projects are currently linked to your account.
+                  </Typography>
+                  <Typography
+                    variant="body2"
+                    sx={{ color: '#9ca3af', mb: 1.5 }}
+                  >
+                    You can:
+                  </Typography>
+                  <ul
+                    style={{
+                      marginTop: 0,
+                      marginBottom: 0,
+                      paddingLeft: '1.2rem',
+                      color: '#cbd5f5',
+                      fontSize: '0.9rem',
+                    }}
+                  >
+                    <li>
+                      Use <strong>+ New Project</strong> to create a project
+                      owned by you, or
+                    </li>
+                    <li>
+                      Manually set <code>owner_user_id</code> in Supabase for your
+                      existing demo project row.
+                    </li>
+                  </ul>
+                </Box>
+              ) : (
+                <Box
+                  sx={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 1.5,
+                    mt: 1,
+                  }}
+                >
+                  {projects.map((p) => (
+                    <Card
+                      key={p.id}
+                      sx={{
+                        borderRadius: 2,
+                        border: '1px solid rgba(148,163,184,0.4)',
+                        backgroundColor: 'rgba(15,23,42,0.85)',
+                      }}
+                    >
+                      <CardContent
+                        sx={{
+                          py: 1.5,
+                          px: 2,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 2,
+                        }}
+                      >
+                        <Box>
+                          <Typography
+                            variant="body1"
+                            sx={{ fontWeight: 600, color: '#f9fafb' }}
+                          >
+                            {p.name}
+                          </Typography>
+                          <Typography
                             variant="body2"
-                            sx={{ color: '#9ca3af', mb: 2 }}
-                        >
-                            Please log in to access your dashboard.
-                        </Typography>
-                        <Button
+                            sx={{
+                              color: '#9ca3af',
+                              fontSize: '0.8rem',
+                              mt: 0.3,
+                            }}
+                          >
+                            {(p.type || 'Project') +
+                              ' · ' +
+                              [p.city, p.country]
+                                .filter(Boolean)
+                                .join(', ')}
+                          </Typography>
+                        </Box>
+                        <Box sx={{ display: 'flex', gap: 1.5 }}>
+                          <Button
                             component={NextLink}
-                            href="/auth/login"
+                            href={`/projects/${p.id}/design`}
                             variant="contained"
                             sx={{
-                                borderRadius: 999,
-                                textTransform: 'none',
+                              textTransform: 'none',
+                              borderRadius: 999,
+                              fontSize: '0.85rem',
+                              py: 0.7,
+                              px: 2,
+                              background:
+                                'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+                              '&:hover': {
                                 background:
-                                    'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+                                  'linear-gradient(135deg, #0ea5e9 0%, #22c55e 60%, #22c55e 100%)',
+                              },
                             }}
-                        >
-                            Go to login
-                        </Button>
-                    </CardContent>
-                </Card>
-            </Box>
-        );
-    }
-
-    return (
-        <Box
-            sx={{
-                minHeight: '100vh',
-                display: 'flex',
-                alignItems: 'flex-start',
-                justifyContent: 'center',
-                bgcolor: '#0f172a',
-                color: '#e5e7eb',
-                px: 2,
-                py: 6,
-            }}
-        >
-            <Card
-                sx={{
-                    maxWidth: 1000,
-                    width: '100%',
-                    borderRadius: 3,
-                    boxShadow: 6,
-                    background:
-                        'radial-gradient(circle at top left, #1f2937 0, #020617 55%, #020617 100%)',
-                    border: '1px solid rgba(148,163,184,0.25)',
-                }}
-            >
-                <CardContent
-                    sx={{
-                        p: { xs: 3, md: 4 },
-                        display: 'flex',
-                        flexDirection: { xs: 'column', md: 'row' },
-                        gap: 4,
-                    }}
-                >
-                    {/* Left: Greeting & quick actions */}
-                    <Box sx={{ flex: 1.4 }}>
-                        <Typography
-                            variant="overline"
-                            sx={{ color: '#38bdf8', letterSpacing: 2 }}
-                        >
-                            WiriAssist · Dashboard
-                        </Typography>
-
-                        <Typography
-                            variant="h4"
-                            sx={{
-                                fontWeight: 700,
-                                mt: 1,
-                                mb: 1,
-                                color: '#f9fafb',
-                            }}
-                        >
-                            Welcome back,
-                        </Typography>
-                        <Typography
-                            variant="body1"
-                            sx={{ color: '#cbd5f5', mb: 3 }}
-                        >
-                            {user.email}
-                        </Typography>
-
-                        <Typography
-                            variant="body2"
-                            sx={{ color: '#9ca3af', mb: 2 }}
-                        >
-                            From here you can jump into the demo project, or go back to the
-                            landing page and create/select a project as usual. In a future
-                            iteration this dashboard can list projects owned by your account.
-                        </Typography>
-
-                        <Box
-                            sx={{
-                                display: 'flex',
-                                flexWrap: 'wrap',
-                                gap: 2,
-                                alignItems: 'center',
-                                mt: 2,
-                            }}
-                        >
-                            {demoConfigured && (
-                                <Button
-                                    component={NextLink}
-                                    href={`/projects/${DEMO_PROJECT_ID}/design`}
-                                    variant="contained"
-                                    sx={{
-                                        borderRadius: 999,
-                                        textTransform: 'none',
-                                        px: 3,
-                                        py: 1.1,
-                                        fontSize: '0.95rem',
-                                        fontWeight: 600,
-                                        background:
-                                            'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
-                                        '&:hover': {
-                                            background:
-                                                'linear-gradient(135deg, #0ea5e9 0%, #22c55e 60%, #22c55e 100%)',
-                                        },
-                                    }}
-                                >
-                                    Open demo project
-                                </Button>
-                            )}
-
-                            <Button
-                                component={NextLink}
-                                href="/"
-                                variant="outlined"
-                                sx={{
-                                    borderRadius: 999,
-                                    textTransform: 'none',
-                                    px: 3,
-                                    py: 1.1,
-                                    fontSize: '0.9rem',
-                                    borderColor: 'rgba(148,163,184,0.6)',
-                                    color: '#e5e7eb',
-                                    '&:hover': {
-                                        borderColor: '#e5e7eb',
-                                        backgroundColor: 'rgba(15,23,42,0.6)',
-                                    },
-                                }}
-                            >
-                                Back to landing
-                            </Button>
-
-                            <Button
-                                onClick={handleLogout}
-                                variant="text"
-                                sx={{
-                                    textTransform: 'none',
-                                    px: 2,
-                                    fontSize: '0.9rem',
-                                    color: '#f97373',
-                                }}
-                            >
-                                Log out
-                            </Button>
+                          >
+                            Open
+                          </Button>
                         </Box>
-                    </Box>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </Box>
+              )}
 
-                    {/* Right: simple “coming soon” area */}
-                    <Box
-                        sx={{
-                            flex: 1,
-                            borderRadius: 2,
-                            border: '1px solid rgba(148,163,184,0.35)',
-                            background:
-                                'radial-gradient(circle at top, rgba(56,189,248,0.15), transparent 60%)',
-                            p: 2.5,
-                        }}
-                    >
-                        <Typography
-                            variant="subtitle1"
-                            sx={{ fontWeight: 600, mb: 1.5, color: '#e5e7eb' }}
-                        >
-                            What this dashboard will grow into
-                        </Typography>
-                        <Typography
-                            variant="body2"
-                            sx={{ color: '#cbd5f5', mb: 1 }}
-                        >
-                            In next iterations we can:
-                        </Typography>
-                        <ul style={{ marginTop: 0, paddingLeft: '1.2rem', color: '#cbd5f5' }}>
-                            <li>List your recent projects linked to your Supabase user.</li>
-                            <li>Show BOM cost snapshots per project.</li>
-                            <li>Display open AI suggestions or warnings.</li>
-                            <li>Provide quick links to export PDFs for clients.</li>
-                        </ul>
-                    </Box>
-                </CardContent>
-            </Card>
+              <Divider sx={{ my: 2, borderColor: 'rgba(148,163,184,0.4)' }} />
+
+              <Typography
+                variant="body2"
+                sx={{ color: '#9ca3af', mb: 1 }}
+              >
+                In a future step, we can add richer project templates (office,
+                warehouse, villa) and client-facing metadata, all tied to your
+                Supabase user.
+              </Typography>
+            </Box>
+          </CardContent>
+        </Card>
+      </Box>
+
+      {/* New Project Dialog */}
+      <Dialog open={newDialogOpen} onClose={closeNewProjectDialog} fullWidth maxWidth="sm">
+        <DialogTitle>Create New Project</DialogTitle>
+        <Box component="form" onSubmit={handleCreateProject}>
+          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 2 }}>
+            {newProjectError && (
+              <Alert severity="error" sx={{ mb: 1 }}>
+                {newProjectError}
+              </Alert>
+            )}
+
+            <TextField
+              label="Project Name"
+              fullWidth
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              required
+              size="small"
+            />
+
+            <TextField
+              label="Project Type"
+              select
+              fullWidth
+              value={newType}
+              onChange={(e) =>
+                setNewType(e.target.value as 'res_2bhk' | 'small_office' | 'warehouse')
+              }
+              size="small"
+            >
+              <MenuItem value="res_2bhk">Residential – 2BHK</MenuItem>
+              <MenuItem value="small_office">Small Office</MenuItem>
+              <MenuItem value="warehouse">Warehouse</MenuItem>
+            </TextField>
+
+            <TextField
+              label="City"
+              fullWidth
+              value={newCity}
+              onChange={(e) => setNewCity(e.target.value)}
+              size="small"
+            />
+
+            <TextField
+              label="Country"
+              fullWidth
+              value={newCountry}
+              onChange={(e) => setNewCountry(e.target.value)}
+              size="small"
+            />
+
+            <TextField
+              label="Standard (e.g. IS, NEC, IEC)"
+              fullWidth
+              value={newStandard}
+              onChange={(e) => setNewStandard(e.target.value)}
+              size="small"
+            />
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2 }}>
+            <Button
+              onClick={closeNewProjectDialog}
+              disabled={creatingProject}
+              sx={{ textTransform: 'none' }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={creatingProject}
+              sx={{
+                textTransform: 'none',
+                borderRadius: 999,
+                px: 2.5,
+                background:
+                  'linear-gradient(135deg, #22c55e 0%, #16a34a 50%, #15803d 100%)',
+                '&:hover': {
+                  background:
+                    'linear-gradient(135deg, #16a34a 0%, #15803d 60%, #15803d 100%)',
+                },
+              }}
+            >
+              {creatingProject ? 'Creating…' : 'Create Project'}
+            </Button>
+          </DialogActions>
         </Box>
-    );
+      </Dialog>
+    </>
+  );
 }

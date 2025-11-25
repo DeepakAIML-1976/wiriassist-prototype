@@ -1069,7 +1069,10 @@ export default function ProjectDesignPage() {
     };
 
     // ======================================================
-
+    const handleLogout = async () => {
+        await supabase.auth.signOut();
+        router.push('/');
+    };
     return (
         <Box display="flex" flexDirection="column" gap={3}>
             {/* Header */}
@@ -1081,6 +1084,21 @@ export default function ProjectDesignPage() {
                     Define rooms and generate an initial electrical design using India
                     (Mumbai) rules.
                 </Typography>
+                <Button
+                    onClick={handleLogout}
+                    variant="text"
+                    sx={{
+                        textTransform: 'none',
+                        px: 2,
+                        borderRadius: 999,
+                        background:
+                            'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+                        fontSize: '0.9rem',
+                        color: 'BLACK',
+                    }}
+                >
+                    Log out
+                </Button>
             </Box>
 
             {/* Project Header */}

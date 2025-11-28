@@ -1076,29 +1076,56 @@ export default function ProjectDesignPage() {
     return (
         <Box display="flex" flexDirection="column" gap={3}>
             {/* Header */}
-            <Box>
-                <Typography variant="h4" sx={{ fontWeight: 600, mt: 1 }}>
-                    Project Design
-                </Typography>
-                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                    Define rooms and generate an initial electrical design using India
-                    (Mumbai) rules.
-                </Typography>
-                <Button
-                    onClick={handleLogout}
-                    variant="text"
-                    sx={{
-                        textTransform: 'none',
-                        px: 2,
-                        borderRadius: 999,
-                        background:
-                            'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
-                        fontSize: '0.9rem',
-                        color: 'BLACK',
-                    }}
-                >
-                    Log out
-                </Button>
+            <Box
+                display="flex"
+                alignItems="center"
+                justifyContent="space-between"
+                gap={2}
+            >
+                <Box>
+                    <Typography variant="h4" sx={{ fontWeight: 600, mt: 1 }}>
+                        Project Design
+                    </Typography>
+
+                    {/* Dynamic city inserted inside parentheses; fallback to 'Selected City' */}
+                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                        {`Define rooms and generate an initial electrical design using India (${project?.city || 'Selected City'}) rules.`}
+                    </Typography>
+                </Box>
+
+                {/* Right side: Back to Dashboard + Log out */}
+                <Box display="flex" gap={1} alignItems="center">
+                    <Button
+                        onClick={() => router.push('/dashboard')}
+                        href="/dashboard"
+                        variant="text"
+                        sx={{
+                            textTransform: 'none',
+                            px: 2,
+                            borderRadius: 999,
+                            fontSize: '0.9rem',
+                            color: '#38bdf8',
+                        }}
+                    >
+                        Back to Dashboard
+                    </Button>
+
+                    <Button
+                        onClick={handleLogout}
+                        variant="text"
+                        sx={{
+                            textTransform: 'none',
+                            px: 2,
+                            borderRadius: 999,
+                            fontSize: '0.9rem',
+                            color: 'black',
+                            background:
+                                'linear-gradient(135deg, #38bdf8 0%, #0ea5e9 40%, #22c55e 100%)',
+                        }}
+                    >
+                        Log out
+                    </Button>
+                </Box>
             </Box>
 
             {/* Project Header */}

@@ -274,6 +274,7 @@ export default function DashboardPage() {
     if (loadingUser) {
         return (
             <Box
+                suppressHydrationWarning
                 sx={{
                     minHeight: '100vh',
                     display: 'flex',
@@ -466,19 +467,6 @@ export default function DashboardPage() {
                                     }}
                                 >
                                     Back to landing
-                                </Button>
-                                <Button
-                                    component={NextLink}
-                                    href="/dashboard"
-                                    variant="text"
-                                    sx={{
-                                        textTransform: 'none',
-                                        px: 2,
-                                        fontSize: '0.9rem',
-                                        color: '#38bdf8',
-                                    }}
-                                >
-                                    Back to Dashboard
                                 </Button>
                                 <Button
                                     onClick={handleLogout}

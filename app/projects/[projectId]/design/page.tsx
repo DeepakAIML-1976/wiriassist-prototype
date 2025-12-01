@@ -1,8 +1,9 @@
 // app/projects/[projectId]/design/page.tsx
 'use client';
-
+import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+const ContractorsSelector = dynamic(() => import('@/components/ContractorsSelector'), { ssr: false });
 import {
     Box,
     Button,
@@ -1127,7 +1128,16 @@ export default function ProjectDesignPage() {
                     </Button>
                 </Box>
             </Box>
+            <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: 3 }}>
+                <Box>
+                    {/* ... existing design canvas/editor ... */}
+                </Box>
 
+                <Box>
+                    {/* Sidebar: contractors selector */}
+                    <ContractorsSelector projectId={Number (projectId)} />
+                </Box>
+            </Box>
             {/* Project Header */}
             <Card sx={{ borderRadius: 2, boxShadow: 1 }}>
                 <CardContent>

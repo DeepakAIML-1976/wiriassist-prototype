@@ -4,10 +4,15 @@
 import NextLink from 'next/link';
 import { Box, Button, Card, CardContent, Typography } from '@mui/material';
 import { DEMO_PROJECT_ID } from '@/config/demoProject';
+import ContractorRegistrationDialog from '@/components/ContractorRegistrationDialog';
+import React, { useState } from 'react';
 
 const demoConfigured = DEMO_PROJECT_ID !== 'DEMO_PROJECT_ID_NOT_SET';
 
 export default function LandingPage() {
+    // moved hook inside component (hooks must not be at module scope)
+    const [showContractorDialog, setShowContractorDialog] = useState(false);
+
     return (
         <Box
             sx={{
@@ -181,6 +186,26 @@ export default function LandingPage() {
                             >
                                 Sign up
                             </Button>
+                            <Button
+                                variant="outlined"
+                                onClick={() => setShowContractorDialog(true)}
+                                sx={{
+                                    borderRadius: 999,
+                                    textTransform: 'none',
+                                    px: 2.5,
+                                    py: 0.8,
+                                    fontSize: '0.9rem',
+                                    borderColor: '#22c55e',
+                                    color: '#bbf7d0',
+                                    '&:hover': {
+                                        borderColor: '#bbf7d0',
+                                        backgroundColor: 'rgba(22,163,74,0.25)',
+                                    },
+                                }}
+                            >
+                                Contractor Registration
+                            </Button>
+                            <ContractorRegistrationDialog open={showContractorDialog} onClose={() => setShowContractorDialog(false)} />
                         </Box>
 
                         <Typography
@@ -194,6 +219,7 @@ export default function LandingPage() {
 
                     {/* Right column: feature bullets */}
                     <Box
+                        suppressHydrationWarning
                         sx={{
                             flex: 1,
                             borderRadius: 2,

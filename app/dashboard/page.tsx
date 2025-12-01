@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import ContractorRegistrationDialog from '@/components/ContractorRegistrationDialog';
 import NextLink from 'next/link';
 import {
     Alert,
@@ -64,6 +65,9 @@ export default function DashboardPage() {
     const [newStandard, setNewStandard] = useState('IS');
     const [creatingProject, setCreatingProject] = useState(false);
     const [newProjectError, setNewProjectError] = useState<string | null>(null);
+
+    // inside DashboardPage component state:
+    const [showContractorDialog, setShowContractorDialog] = useState(false);
 
     // NEW: locations list for dropdown
     const [locations, setLocations] = useState<{ id: number; city_name: string }[]>([]);
@@ -339,6 +343,11 @@ export default function DashboardPage() {
                         >
                             Go to login
                         </Button>
+                        <Button variant="outlined" onClick={() => setShowContractorDialog(true)}>
+                            Contractor Registration
+                        </Button>
+
+                        <ContractorRegistrationDialog open={showContractorDialog} onClose={() => setShowContractorDialog(false)} />
                     </CardContent>
                 </Card>
             </Box>

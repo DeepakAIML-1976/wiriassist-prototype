@@ -1,7 +1,6 @@
 // app/page.tsx
 'use client';
-
-import { useEffect, useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Box,
   Button,
